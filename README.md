@@ -55,7 +55,7 @@ The server listens on `http://localhost:4000` by default.
 |---|---:|---|---|
 | `PORT` | No | `4000` | HTTP server port |
 | `NODE_ENV` | No | `development` | Runtime environment |
-| `CORS_ORIGIN` | No | `*` | Comma-separated allowed origins, or `*` |
+| `CORS_ORIGIN` | No | `*` | Comma-separated allowed origins. Supports wildcards such as `https://*.netlify.app` |
 | `MONGODB_URI` | Yes | - | MongoDB connection URI |
 | `JWT_SECRET` | Yes | - | Secret used to sign and verify JWTs |
 | `JWT_EXPIRES_IN` | No | `7d` | JWT lifetime, such as `7d` or `24h` |

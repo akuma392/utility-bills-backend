@@ -22,10 +22,34 @@ const app = express();
 app.use(helmet());
 app.use(
     cors({
-        origin:
-            env.CORS_ORIGIN === "*"
-                ? true
-                : env.CORS_ORIGIN.split(",").map((s) => s.trim()),
+        origin(origin, callback) {
+            if (!origin) return callback(null, true);
+
+            if (env.CORS_ORIGIN === "*") {
+                return callback(null, true);
+            }
+
+            const allowedOrigins = env.CORS_ORIGIN
+                .split(",")
+                .map((value) => value.trim())
+                .filter(Boolean);
+
+            const allowed = allowedOrigins.some((allowedOrigin) => {
+                if (allowedOrigin === "*") return true;
+
+                if (allowedOrigin.includes("*")) {
+                    const pattern = allowedOrigin
+                        .replace(/[.+?^${}()|[\]\\]/g, "\\$&")
+                        .replace(/\*/g, ".*");
+                    return new RegExp(`^${pattern}$`, "i").test(origin);
+                }
+
+                return allowedOrigin === origin;
+            });
+
+            if (allowed) return callback(null, true);
+            return callback(new Error("Origin not allowed by CORS"));
+        },
     })
 );
 app.use(logger("dev"));
