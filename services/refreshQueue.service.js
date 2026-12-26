@@ -1,6 +1,6 @@
 const env = require("../config/env");
 const UtilitySnapshot = require("../models/UtilitySnapshot");
-const { getProvider } = require("../providers/registry");
+const { getProvider } = require("../providers/provider.registry");
 const { recordElectricityRechargeForUser } = require("./monthlySpending.service");
 
 const TTL_MS = env.CACHE_TTL_HOURS * 60 * 60 * 1000;

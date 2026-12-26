@@ -26,7 +26,14 @@ const userSchema = new mongoose.Schema(
             trim: true,
             index: true,
         },
-        passwordHash: { type: String, required: true, select: false },
+        passwordHash: { type: String, select: false },
+        googleId: { type: String, sparse: true, index: true },
+        authProvider: {
+            type: String,
+            enum: ["local", "google"],
+            default: "local",
+        },
+        avatarUrl: { type: String, default: "" },
         role: { type: String, enum: ["user"], default: "user" },
         monthlySpending: { type: [monthlySpendingSchema], default: [] },
     },
@@ -34,6 +41,7 @@ const userSchema = new mongoose.Schema(
 );
 
 userSchema.methods.verifyPassword = function verifyPassword(plainPassword) {
+    if (!this.passwordHash) return false;
     return bcrypt.compare(plainPassword, this.passwordHash);
 };
 

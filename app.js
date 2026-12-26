@@ -6,6 +6,7 @@ const helmet = require("helmet");
 const cors = require("cors");
 const mongoose = require("mongoose");
 const authRouter = require("./routes/auth");
+const profileRouter = require("./routes/profile");
 
 const env = require("./config/env");
 const { connectMongo } = require("./db/mongo");
@@ -68,6 +69,7 @@ app.get("/health", (req, res) => {
 });
 
 app.use("/api/auth", authRouter);
+app.use("/api/profile", profileRouter);
 app.use("/api/utilities", utilitiesRouter);
 
 app.use((req, res) => {
