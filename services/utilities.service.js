@@ -1,0 +1,168 @@
+const env = require("../config/env");
+const UtilityAccount = require("../models/UtilityAccount");
+const UtilitySnapshot = require("../models/UtilitySnapshot");
+const { buildCacheKey, enqueueUtilityRefresh } = require("./refreshQueue.service");
+
+const TTL_MS = env.CACHE_TTL_HOURS * 60 * 60 * 1000;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function mapSnapshotToData(doc) {
+    return {
+        utilityType: doc.utilityType,
+        provider: doc.provider,
+        accountNumber: doc.accountNumber,
+        consumerName: doc.consumerName ?? null,
+        discomName: doc.discomName ?? null,
+        divisionName: doc.divisionName ?? null,
+        subDivisionName: doc.subDivisionName ?? null,
+        consumerType: doc.consumerType ?? null,
+        connectionStatus: doc.connectionStatus ?? null,
+        availableBalance: doc.availableBalance ?? null,
+        outstandingAmount: doc.outstandingAmount ?? null,
+        payableAmount: doc.payableAmount ?? null,
+        billMonth: doc.billMonth ?? null,
+        billIssueDate: doc.billIssueDate ?? null,
+        billDueDate: doc.billDueDate ?? null,
+        lastRecharge: doc.lastRecharge ?? null,
+    };
+}
+
+function isSnapshotFresh(doc, now = Date.now()) {
+    if (!doc?.fetchedAt) return false;
+    return now - new Date(doc.fetchedAt).getTime() <= TTL_MS;
+}
+
+async function addUserUtilityAccount({
+    userId,
+    utilityType,
+    provider,
+    accountNumber,
+    label,
+    waitForInitialSync = false,
+    waitTimeoutMs = 40000,
+}) {
+    const normalizedAccountNumber = String(accountNumber).trim();
+
+    const account = await UtilityAccount.findOneAndUpdate(
+        { userId, utilityType, provider, accountNumber: normalizedAccountNumber },
+        {
+            $set: { isActive: true, ...(label ? { label } : {}) },
+            $setOnInsert: {
+                userId,
+                utilityType,
+                provider,
+                accountNumber: normalizedAccountNumber,
+            },
+        },
+        { upsert: true, new: true }
+    );
+
+    const key = buildCacheKey(provider, normalizedAccountNumber);
+    const existingSnap = await UtilitySnapshot.findOne({ cacheKey: key }).lean();
+
+    let queued = false;
+    if (!isSnapshotFresh(existingSnap)) {
+        queued = await enqueueUtilityRefresh({
+            utilityType,
+            provider,
+            accountNumber: normalizedAccountNumber,
+        });
+    }
+
+    if (waitForInitialSync && !isSnapshotFresh(existingSnap)) {
+        const deadline = Date.now() + waitTimeoutMs;
+        while (Date.now() < deadline) {
+            await sleep(1500);
+            const snap = await UtilitySnapshot.findOne({ cacheKey: key }).lean();
+            if (snap?.fetchedAt && isSnapshotFresh(snap)) break;
+            if (snap?.status === "failed" && !snap?.fetchedAt) break;
+        }
+    }
+
+    const [view] = await getUserUtilityAccounts({
+        userId,
+        accountIds: [String(account._id)],
+        triggerRefresh: false,
+    });
+
+    return { account, view, queued };
+}
+
+async function getUserUtilityAccounts({
+    userId,
+    utilityType,
+    accountIds,
+    triggerRefresh = true,
+    forceRefresh = false,
+}) {
+    const filter = { userId, isActive: true };
+    if (utilityType) filter.utilityType = utilityType;
+    if (accountIds?.length) filter._id = { $in: accountIds };
+
+    const accounts = await UtilityAccount.find(filter).sort({ createdAt: 1 }).lean();
+    if (accounts.length === 0) return [];
+
+    const keys = accounts.map((a) => buildCacheKey(a.provider, a.accountNumber));
+    const snapshots = await UtilitySnapshot.find({ cacheKey: { $in: keys } }).lean();
+    const snapMap = new Map(snapshots.map((s) => [s.cacheKey, s]));
+
+    const now = Date.now();
+    const views = [];
+
+    for (let i = 0; i < accounts.length; i++) {
+        const acc = accounts[i];
+        const key = keys[i];
+        const snap = snapMap.get(key);
+
+        const data = snap?.fetchedAt ? mapSnapshotToData(snap) : null;
+        const fetchedAtDate = snap?.fetchedAt ? new Date(snap.fetchedAt) : null;
+        const isStale = !fetchedAtDate || now - fetchedAtDate.getTime() > TTL_MS;
+
+        if (triggerRefresh && (forceRefresh || isStale)) {
+            await enqueueUtilityRefresh({
+                utilityType: acc.utilityType,
+                provider: acc.provider,
+                accountNumber: acc.accountNumber,
+                force: forceRefresh,
+            });
+        }
+
+        const dbStatus = snap?.status;
+        let status = "fresh";
+        if (!data) {
+            status =
+                dbStatus === "failed"
+                    ? "failed"
+                    : dbStatus === "refreshing"
+                        ? "refreshing"
+                        : "queued";
+        } else if (isStale || forceRefresh) {
+            status = "stale_refreshing";
+        } else if (dbStatus === "failed") {
+            status = "failed";
+        }
+
+        const expiresAtDate = fetchedAtDate
+            ? new Date(fetchedAtDate.getTime() + TTL_MS)
+            : null;
+
+        views.push({
+            accountId: String(acc._id),
+            utilityType: acc.utilityType,
+            provider: acc.provider,
+            accountNumber: acc.accountNumber,
+            label: acc.label ?? null,
+            data,
+            fetchedAt: fetchedAtDate ? fetchedAtDate.toISOString() : null,
+            cacheExpiresAt: expiresAtDate ? expiresAtDate.toISOString() : null,
+            isStale,
+            source: data ? (isStale ? "db_stale_cache" : "db_cache") : "pending",
+            status,
+            lastError: snap?.lastError ?? null,
+        });
+    }
+
+    return views;
+}
+
+module.exports = { addUserUtilityAccount, getUserUtilityAccounts };

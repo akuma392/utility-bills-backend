@@ -1,0 +1,430 @@
+# Utility Bills Backend
+
+Node.js/Express backend for managing utility accounts and retrieving SBPDCL electricity account data. MongoDB stores users, utility accounts, and Playwright refresh snapshots.
+
+## Technology
+
+- Node.js and Express
+- MongoDB and Mongoose
+- JWT authentication
+- Zod request validation
+- Playwright
+- Express Rate Limit
+
+## Project Structure
+
+```text
+utility-bills-backend/
+├── app.js
+├── bin/www
+├── package.json
+├── .env.example
+├── Dockerfile
+├── config/env.js
+├── db/mongo.js
+├── middleware/auth.middleware.js
+├── models/
+│   ├── User.js
+│   ├── UtilityAccount.js
+│   └── UtilitySnapshot.js
+├── providers/
+│   ├── provider.interface.js
+│   ├── provider.registry.js
+│   └── sbpdcl.provider.js
+├── routes/
+│   ├── auth.js
+│   └── utilities.js
+└── services/
+    ├── refreshQueue.service.js
+    └── utilities.service.js
+```
+
+## Setup
+
+```bash
+npm install
+cp .env.example .env
+npm run dev
+```
+
+The server listens on `http://localhost:4000` by default.
+
+## Environment Variables
+
+| Variable | Required | Default | Description |
+|---|---:|---|---|
+| `PORT` | No | `4000` | HTTP server port |
+| `NODE_ENV` | No | `development` | Runtime environment |
+| `CORS_ORIGIN` | No | `*` | Comma-separated allowed origins, or `*` |
+| `MONGODB_URI` | Yes | - | MongoDB connection URI |
+| `JWT_SECRET` | Yes | - | Secret used to sign and verify JWTs |
+| `JWT_EXPIRES_IN` | No | `7d` | JWT lifetime, such as `7d` or `24h` |
+| `SBPDCL_PORTAL_URL` | No | SBPDCL portal URL | Portal used by Playwright |
+| `CACHE_TTL_HOURS` | No | `6` | Utility snapshot cache lifetime |
+| `PLAYWRIGHT_CONCURRENCY` | No | `1` | Maximum concurrent Playwright jobs |
+| `PLAYWRIGHT_DELAY_MS` | No | `2500` | Delay after a successful refresh |
+| `PLAYWRIGHT_TIMEOUT_MS` | No | `35000` | Browser operation and refresh timeout |
+
+## Authentication
+
+Protected endpoints require:
+
+```http
+Authorization: Bearer <jwt>
+```
+
+JWTs are returned by signup and login. The middleware sets `req.userId` and `req.user` from the token.
+
+## API Routes
+
+### Health
+
+#### `GET /health`
+
+Returns API, MongoDB, and refresh queue health.
+
+Response `200`:
+
+```json
+{
+  "status": "ok",
+  "mongo": "UP",
+  "queue": {
+    "pending": 0,
+    "size": 0,
+    "inflightCount": 0
+  }
+}
+```
+
+`mongo` is `UP` when the Mongoose connection is ready and `DOWN` otherwise.
+
+---
+
+### Authentication
+
+#### `POST /api/auth/signup`
+
+Creates a user and returns a JWT.
+
+Request:
+
+```json
+{
+  "name": "Abhi Sonal",
+  "email": "abhi@example.com",
+  "password": "StrongPassword123"
+}
+```
+
+Validation:
+
+- `name`: 2–100 characters
+- `email`: valid email, maximum 160 characters
+- `password`: 8–128 characters
+
+Responses:
+
+- `201`: User created
+- `400`: Validation failed
+- `409`: Email already exists
+
+Response `201`:
+
+```json
+{
+  "token": "<jwt>",
+  "user": {
+    "id": "<userId>",
+    "name": "Abhi Sonal",
+    "email": "abhi@example.com"
+  }
+}
+```
+
+#### `POST /api/auth/login`
+
+Authenticates a user and returns a JWT.
+
+Request:
+
+```json
+{
+  "email": "abhi@example.com",
+  "password": "StrongPassword123"
+}
+```
+
+Responses:
+
+- `200`: Login successful
+- `400`: Validation failed
+- `401`: Invalid email or password
+
+#### `GET /api/auth/me`
+
+Protected. Returns the authenticated user.
+
+```http
+Authorization: Bearer <jwt>
+```
+
+Responses:
+
+- `200`: User found
+- `401`: Missing, expired, or invalid token
+- `404`: User not found
+
+---
+
+### Utilities
+
+All utility routes require JWT authentication.
+
+Supported providers:
+
+| Utility type | Provider |
+|---|---|
+| `electricity` | `sbpdcl` |
+
+Account number validation requires 6–20 digits.
+
+#### `POST /api/utilities/accounts`
+
+Creates or activates a utility account and queues an initial snapshot if needed.
+
+Request:
+
+```json
+{
+  "utilityType": "electricity",
+  "provider": "sbpdcl",
+  "accountNumber": "123456789",
+  "label": "Home",
+  "wait": false
+}
+```
+
+Fields:
+
+- `utilityType`: optional; defaults to `electricity`
+- `provider`: optional; defaults to `sbpdcl`
+- `accountNumber`: required; 6–20 digits
+- `label`: optional; maximum 50 characters
+- `wait`: optional; waits up to 40 seconds for the initial snapshot
+
+Response `201`:
+
+```json
+{
+  "account": {
+    "_id": "<accountId>",
+    "userId": "<userId>",
+    "utilityType": "electricity",
+    "provider": "sbpdcl",
+    "accountNumber": "123456789",
+    "label": "Home",
+    "isActive": true
+  },
+  "snapshot": {
+    "accountId": "<accountId>",
+    "utilityType": "electricity",
+    "provider": "sbpdcl",
+    "accountNumber": "123456789",
+    "label": "Home",
+    "data": null,
+    "fetchedAt": null,
+    "cacheExpiresAt": null,
+    "isStale": true,
+    "source": "pending",
+    "status": "queued",
+    "lastError": null
+  },
+  "queued": true
+}
+```
+
+#### `GET /api/utilities/accounts`
+
+Lists active utility accounts and MongoDB snapshot data.
+
+Query parameters:
+
+| Parameter | Type | Description |
+|---|---|---|
+| `type` | string | Filter by utility type |
+| `accountIds` | string | Comma-separated account IDs |
+| `refresh` | boolean | Set to `false` to disable automatic stale refresh |
+| `force` | boolean | Set to `true` to force refresh |
+
+Example:
+
+```http
+GET /api/utilities/accounts?type=electricity&refresh=true&force=false
+Authorization: Bearer <jwt>
+```
+
+Response `200`:
+
+```json
+{
+  "supportedTypes": ["electricity"],
+  "ttlHours": 6,
+  "accounts": [
+    {
+      "accountId": "<accountId>",
+      "utilityType": "electricity",
+      "provider": "sbpdcl",
+      "accountNumber": "123456789",
+      "label": "Home",
+      "data": {
+        "utilityType": "electricity",
+        "provider": "sbpdcl",
+        "accountNumber": "123456789",
+        "consumerName": "Customer Name",
+        "discomName": "SBPDCL",
+        "divisionName": "Division",
+        "subDivisionName": "Sub-Division",
+        "consumerType": "Domestic",
+        "connectionStatus": "Active",
+        "availableBalance": 500,
+        "outstandingAmount": 0,
+        "payableAmount": 0,
+        "billMonth": "December",
+        "billIssueDate": "2026-12-01",
+        "billDueDate": "2026-12-15",
+        "lastRecharge": {
+          "amount": 500,
+          "collectionDate": "2026-12-01",
+          "paymentMode": "UPI",
+          "transactionId": "<transactionId>",
+          "receiptNo": "<receiptNo>"
+        }
+      },
+      "fetchedAt": "2026-12-26T12:00:00.000Z",
+      "cacheExpiresAt": "2026-12-26T18:00:00.000Z",
+      "isStale": false,
+      "source": "db_cache",
+      "status": "fresh",
+      "lastError": null
+    }
+  ],
+  "queue": {
+    "pending": 0,
+    "size": 0,
+    "inflightCount": 0
+  }
+}
+```
+
+Account status values:
+
+- `fresh`: Snapshot exists and is within the cache TTL
+- `stale_refreshing`: Snapshot is stale and refresh was requested
+- `queued`: Refresh job is queued
+- `refreshing`: Playwright job is currently running
+- `failed`: Refresh failed
+
+Snapshot source values:
+
+- `db_cache`: Fresh cached snapshot
+- `db_stale_cache`: Stale cached snapshot
+- `pending`: No fetched snapshot is available
+
+#### `POST /api/utilities/accounts/:accountId/refresh`
+
+Manually refreshes one account. Refresh bypasses the cache TTL and is rate-limited.
+
+Response `202`:
+
+```json
+{
+  "accountId": "<accountId>",
+  "queued": true,
+  "queue": {
+    "pending": 0,
+    "size": 1,
+    "inflightCount": 1
+  }
+}
+```
+
+Responses:
+
+- `202`: Refresh queued or already in flight
+- `404`: Account not found or inactive
+- `429`: Refresh rate limit exceeded
+
+Rate limit:
+
+- 15 requests
+- 5-minute window
+- Per IP address
+
+#### `DELETE /api/utilities/accounts/:accountId`
+
+Soft-deletes an account by setting `isActive` to `false`. It does not delete database records.
+
+Example:
+
+```javascript
+await fetch(`/api/utilities/accounts/${accountId}`, {
+  method: "DELETE",
+  headers: {
+    Authorization: `Bearer ${token}`,
+  },
+});
+```
+
+Response `200`:
+
+```json
+{
+  "removed": true,
+  "accountId": "<accountId>"
+}
+```
+
+Responses:
+
+- `200`: Account deactivated
+- `404`: Account not found
+- `401`: Missing or invalid JWT
+
+## Error Responses
+
+Validation and route errors use JSON:
+
+```json
+{
+  "error": "Utility account not found"
+}
+```
+
+Zod validation responses contain an Express/Zod error object:
+
+```json
+{
+  "error": {
+    "formErrors": [],
+    "fieldErrors": {}
+  }
+}
+```
+
+Unknown routes return `404`:
+
+```json
+{
+  "error": "Route not found"
+}
+```
+
+## Docker
+
+Build and run:
+
+```bash
+docker build -t utility-bills-backend .
+docker run --env-file .env -p 4000:4000 utility-bills-backend
+```

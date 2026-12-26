@@ -1,0 +1,60 @@
+const express = require("express");
+const path = require("path");
+const cookieParser = require("cookie-parser");
+const logger = require("morgan");
+const helmet = require("helmet");
+const cors = require("cors");
+const mongoose = require("mongoose");
+const authRouter = require("./routes/auth");
+
+const env = require("./config/env");
+const { connectMongo } = require("./db/mongo");
+const utilitiesRouter = require("./routes/utilities");
+const { getQueueStats } = require("./services/refreshQueue.service");
+
+connectMongo().catch((err) => {
+    console.error("[mongo] connection error:", err.message);
+    process.exit(1);
+});
+
+const app = express();
+
+app.use(helmet());
+app.use(
+    cors({
+        origin:
+            env.CORS_ORIGIN === "*"
+                ? true
+                : env.CORS_ORIGIN.split(",").map((s) => s.trim()),
+    })
+);
+app.use(logger("dev"));
+app.use(express.json());
+app.use(express.urlencoded({ extended: false }));
+app.use(cookieParser());
+app.use(express.static(path.join(__dirname, "public")));
+
+app.get("/health", (req, res) => {
+    const mongoState = mongoose.connection.readyState === 1 ? "UP" : "DOWN";
+    res.json({
+        status: "ok",
+        mongo: mongoState,
+        queue: getQueueStats(),
+    });
+});
+
+app.use("/api/auth", authRouter);
+app.use("/api/utilities", utilitiesRouter);
+
+app.use((req, res) => {
+    res.status(404).json({ error: "Route not found" });
+});
+
+app.use((err, req, res, next) => {
+    console.error("[api] error:", err);
+    res.status(err.status || 500).json({
+        error: err.message || "Internal server error",
+    });
+});
+
+module.exports = app;
