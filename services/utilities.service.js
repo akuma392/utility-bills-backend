@@ -2,6 +2,7 @@ const env = require("../config/env");
 const UtilityAccount = require("../models/UtilityAccount");
 const UtilitySnapshot = require("../models/UtilitySnapshot");
 const { buildCacheKey, enqueueUtilityRefresh } = require("./refreshQueue.service");
+const { recordElectricityRechargeForUser } = require("./monthlySpending.service");
 
 const TTL_MS = env.CACHE_TTL_HOURS * 60 * 60 * 1000;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -63,6 +64,7 @@ async function addUserUtilityAccount({
     let queued = false;
     if (!isSnapshotFresh(existingSnap)) {
         queued = await enqueueUtilityRefresh({
+            userId,
             utilityType,
             provider,
             accountNumber: normalizedAccountNumber,
@@ -118,13 +120,26 @@ async function getUserUtilityAccounts({
         const fetchedAtDate = snap?.fetchedAt ? new Date(snap.fetchedAt) : null;
         const isStale = !fetchedAtDate || now - fetchedAtDate.getTime() > TTL_MS;
 
-        if (triggerRefresh && (forceRefresh || isStale)) {
-            await enqueueUtilityRefresh({
-                utilityType: acc.utilityType,
-                provider: acc.provider,
+        // Backfill existing cached snapshots idempotently if not yet recorded
+        if (acc.utilityType === "electricity" && snap?.lastRecharge) {
+            await recordElectricityRechargeForUser({
+                userId,
                 accountNumber: acc.accountNumber,
-                force: forceRefresh,
-            });
+                lastRecharge: snap.lastRecharge,
+                fetchedAt: fetchedAtDate || new Date(now),
+            }).catch(() => { });
+        }
+
+        if (triggerRefresh && (forceRefresh || isStale)) {
+            await enqueueUtilityRefresh(
+                {
+                    userId,
+                    utilityType: acc.utilityType,
+                    provider: acc.provider,
+                    accountNumber: acc.accountNumber,
+                },
+                { force: forceRefresh }
+            );
         }
 
         const dbStatus = snap?.status;

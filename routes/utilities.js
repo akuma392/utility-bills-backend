@@ -5,6 +5,7 @@ const { requireAuth } = require("../middleware/auth.middleware");
 const UtilityAccount = require("../models/UtilityAccount");
 const { addUserUtilityAccount, getUserUtilityAccounts } = require("../services/utilities.service");
 const { enqueueUtilityRefresh, getQueueStats } = require("../services/refreshQueue.service");
+const { getUserMonthlySpending } = require("../services/monthlySpending.service");
 
 const router = express.Router();
 router.use(requireAuth);
@@ -82,6 +83,17 @@ router.get("/accounts", async (req, res, next) => {
     }
 });
 
+// Rolling 6-month spending ledger for the bottom bar chart
+router.get("/spending", async (req, res, next) => {
+    try {
+        const months = Number(req.query.months || 6);
+        const series = await getUserMonthlySpending(req.userId, months);
+        return res.json({ months: series });
+    } catch (err) {
+        return next(err);
+    }
+});
+
 // Manual refresh for one account (bypasses 6h TTL)
 router.post("/accounts/:accountId/refresh", refreshLimiter, async (req, res, next) => {
     try {
@@ -93,12 +105,15 @@ router.post("/accounts/:accountId/refresh", refreshLimiter, async (req, res, nex
 
         if (!account) return res.status(404).json({ error: "Utility account not found" });
 
-        const queued = await enqueueUtilityRefresh({
-            utilityType: account.utilityType,
-            provider: account.provider,
-            accountNumber: account.accountNumber,
-            force: true,
-        });
+        const queued = await enqueueUtilityRefresh(
+            {
+                userId: req.userId,
+                utilityType: account.utilityType,
+                provider: account.provider,
+                accountNumber: account.accountNumber,
+            },
+            { force: true }
+        );
 
         return res.status(202).json({
             accountId: String(account._id),

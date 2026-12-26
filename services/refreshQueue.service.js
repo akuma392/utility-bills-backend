@@ -1,130 +1,158 @@
 const env = require("../config/env");
 const UtilitySnapshot = require("../models/UtilitySnapshot");
-const { getProvider } = require("../providers/provider.registry");
+const { getProvider } = require("../providers/registry");
+const { recordElectricityRechargeForUser } = require("./monthlySpending.service");
+
+const TTL_MS = env.CACHE_TTL_HOURS * 60 * 60 * 1000;
+const LOCK_MS = env.REFRESH_LOCK_SECONDS * 1000;
 
 let queuePromise = null;
-const inflight = new Set();
-let activeCount = 0;
-let queuedCount = 0;
+let queue = null;
+const inflight = new Map();
 
-function getQueue() {
+function buildCacheKey(provider, accountNumber) {
+    return `utility:${String(provider).toLowerCase()}:${String(accountNumber).trim()}`;
+}
+
+async function getQueue() {
+    if (queue) return queue;
     if (!queuePromise) {
         queuePromise = import("p-queue").then(({ default: PQueue }) => {
-            const q = new PQueue({ concurrency: env.PLAYWRIGHT_CONCURRENCY });
-            q.on("active", () => {
-                activeCount = q.pending;
-                queuedCount = q.size;
-            });
-            q.on("completed", () => {
-                activeCount = q.pending;
-                queuedCount = q.size;
-            });
-            q.on("error", () => {
-                activeCount = q.pending;
-                queuedCount = q.size;
-            });
-            return q;
+            queue = new PQueue({ concurrency: env.PLAYWRIGHT_CONCURRENCY });
+            return queue;
         });
     }
     return queuePromise;
 }
 
-const buildCacheKey = (provider, accountNumber) => `utility:${provider}:${accountNumber}`;
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+function getQueueStats() {
+    return {
+        pending: queue ? queue.pending : 0,
+        size: queue ? queue.size : 0,
+        inflightCount: inflight.size,
+    };
+}
 
-async function writeUtilityCache(utilityType, provider, accountNumber, data, fetchedAt) {
-    const key = buildCacheKey(provider, accountNumber);
+async function writeUtilityCache(cacheKey, job, payload, now = new Date()) {
+    const expiresAt = new Date(now.getTime() + TTL_MS);
+
     await UtilitySnapshot.findOneAndUpdate(
-        { cacheKey: key },
+        { cacheKey },
         {
             $set: {
-                cacheKey: key,
-                utilityType,
-                provider,
-                accountNumber,
-                ...data,
+                cacheKey,
+                utilityType: job.utilityType,
+                provider: job.provider,
+                accountNumber: job.accountNumber,
+                consumerName: payload.consumerName ?? null,
+                discomName: payload.discomName ?? null,
+                divisionName: payload.divisionName ?? null,
+                subDivisionName: payload.subDivisionName ?? null,
+                consumerType: payload.consumerType ?? null,
+                connectionStatus: payload.connectionStatus ?? null,
+                availableBalance: payload.availableBalance ?? null,
+                outstandingAmount: payload.outstandingAmount ?? null,
+                payableAmount: payload.payableAmount ?? null,
+                billMonth: payload.billMonth ?? null,
+                billIssueDate: payload.billIssueDate ?? null,
+                billDueDate: payload.billDueDate ?? null,
+                lastRecharge: payload.lastRecharge ?? null,
+                fetchedAt: now,
+                expiresAt,
                 status: "fresh",
-                lockExpiresAt: null,
                 lastError: null,
-                fetchedAt,
+                lockExpiresAt: null,
             },
         },
-        { upsert: true }
+        { upsert: true, new: true }
     );
+
+    if (job.userId && payload.utilityType === "electricity" && payload.lastRecharge) {
+        await recordElectricityRechargeForUser({
+            userId: job.userId,
+            accountNumber: payload.accountNumber,
+            lastRecharge: payload.lastRecharge,
+            fetchedAt: now,
+        }).catch((err) => {
+            console.warn("[spending] failed to record recharge:", err.message);
+        });
+    }
 }
 
-async function enqueueUtilityRefresh({ utilityType, provider, accountNumber, force = false }) {
-    const key = buildCacheKey(provider, accountNumber);
-    if (inflight.has(key)) return false;
+async function enqueueUtilityRefresh(job, { force = false } = {}) {
+    const cacheKey = buildCacheKey(job.provider, job.accountNumber);
+
+    if (inflight.has(cacheKey)) {
+        return true;
+    }
 
     const now = new Date();
-    const lockExpiresAt = new Date(now.getTime() + env.PLAYWRIGHT_TIMEOUT_MS + 30000);
+    const lockUntil = new Date(now.getTime() + LOCK_MS);
 
-    await UtilitySnapshot.updateOne(
-        { cacheKey: key },
+    const existing = await UtilitySnapshot.findOne({ cacheKey }).lean();
+    if (!force && existing?.fetchedAt && existing.expiresAt > now) {
+        return false;
+    }
+
+    const lockDoc = await UtilitySnapshot.findOneAndUpdate(
         {
-            $setOnInsert: { cacheKey: key, utilityType, provider, accountNumber, status: "queued" },
+            cacheKey,
+            $or: [
+                { lockExpiresAt: null },
+                { lockExpiresAt: { $exists: false } },
+                { lockExpiresAt: { $lte: now } },
+            ],
         },
-        { upsert: true }
+        {
+            $set: {
+                cacheKey,
+                utilityType: job.utilityType,
+                provider: job.provider,
+                accountNumber: job.accountNumber,
+                status: "refreshing",
+                lockExpiresAt: lockUntil,
+            },
+        },
+        { upsert: true, new: true }
     );
 
-    const lockFilter = force
-        ? { cacheKey: key }
-        : { cacheKey: key, $or: [{ lockExpiresAt: null }, { lockExpiresAt: { $lte: now } }] };
+    if (!lockDoc) return false;
 
-    const lockedDoc = await UtilitySnapshot.findOneAndUpdate(
-        lockFilter,
-        { $set: { status: "queued", lockExpiresAt } },
-        { new: true }
-    );
-    if (!lockedDoc) return false;
+    const q = await getQueue();
 
-    inflight.add(key);
+    const task = q
+        .add(async () => {
+            const provider = getProvider(job.provider);
+            if (!provider) {
+                throw new Error(`Unsupported utility provider: ${job.provider}`);
+            }
 
-    const queue = await getQueue();
-    queuedCount = queue.size + 1;
-
-    void queue.add(async () => {
-        try {
-            await UtilitySnapshot.updateOne(
-                { cacheKey: key },
+            const payload = await provider.fetchByAccountNumber(job.accountNumber);
+            await writeUtilityCache(cacheKey, job, payload, new Date());
+        })
+        .catch(async (err) => {
+            console.error(`[refresh] failed for ${cacheKey}:`, err.message);
+            await UtilitySnapshot.findOneAndUpdate(
+                { cacheKey },
                 {
                     $set: {
-                        status: "refreshing",
-                        lockExpiresAt: new Date(Date.now() + env.PLAYWRIGHT_TIMEOUT_MS + 30000),
+                        status: "failed",
+                        lastError: err.message,
+                        lockExpiresAt: null,
                     },
                 }
-            );
+            ).catch(() => { });
+        })
+        .finally(() => {
+            inflight.delete(cacheKey);
+        });
 
-            const adapter = getProvider(utilityType, provider);
-            console.log(accountNumber, ">>>>>>>>>><<<<<<<<<<")
-            const freshData = await adapter.fetchByAccountNumber(accountNumber);
-            await writeUtilityCache(utilityType, provider, accountNumber, freshData, new Date());
-
-            if (env.PLAYWRIGHT_DELAY_MS > 0) await sleep(env.PLAYWRIGHT_DELAY_MS);
-        } catch (err) {
-            const message = err?.message || "Failed to refresh utility snapshot";
-            await UtilitySnapshot.updateOne(
-                { cacheKey: key },
-                { $set: { status: "failed", lockExpiresAt: null, lastError: message } }
-            );
-        } finally {
-            inflight.delete(key);
-            queuedCount = queue.size;
-            activeCount = queue.pending;
-        }
-    });
-
+    inflight.set(cacheKey, task);
     return true;
-}
-
-function getQueueStats() {
-    return { pending: activeCount, size: queuedCount, inflightCount: inflight.size };
 }
 
 module.exports = {
     buildCacheKey,
-    writeUtilityCache,
     enqueueUtilityRefresh,
     getQueueStats,
 };

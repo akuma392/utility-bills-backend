@@ -48,6 +48,7 @@ npm run dev
 ```
 
 The server listens on `http://localhost:4000` by default.
+Restart the server after changing CORS or JWT environment values.
 
 ## Environment Variables
 
@@ -64,6 +65,35 @@ The server listens on `http://localhost:4000` by default.
 | `PLAYWRIGHT_CONCURRENCY` | No | `1` | Maximum concurrent Playwright jobs |
 | `PLAYWRIGHT_DELAY_MS` | No | `2500` | Delay after a successful refresh |
 | `PLAYWRIGHT_TIMEOUT_MS` | No | `35000` | Browser operation and refresh timeout |
+
+## CORS
+
+Configure allowed browser origins with `CORS_ORIGIN`. Separate multiple origins with commas:
+
+```env
+CORS_ORIGIN=http://localhost:3000,https://*.netlify.app
+```
+
+Supported values:
+
+- `*` allows all browser origins
+- An exact origin such as `https://utility-bills.netlify.app`
+- A wildcard origin such as `https://*.netlify.app`
+- Multiple origins separated by commas
+
+Examples:
+
+```env
+# Local development and Netlify
+CORS_ORIGIN=http://localhost:3000,https://*.netlify.app
+
+# A single deployed frontend
+CORS_ORIGIN=https://utility-bills.netlify.app
+```
+
+Requests without an `Origin` header, such as server-to-server and Postman requests, are allowed. Requests from an origin outside `CORS_ORIGIN` receive a CORS rejection.
+
+When deploying, set `CORS_ORIGIN` to the exact production frontend origin or restrict it with the Netlify wildcard. Avoid `*` in production if credentials or sensitive user data are used.
 
 ## Authentication
 
