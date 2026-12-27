@@ -10,8 +10,14 @@ const utilityAccountSchema = new mongoose.Schema(
     {
         userId: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true, index: true },
         utilityType: { type: String, default: "electricity" },
+        provider: {
+            type: String,
+            enum: ["sbpdcl"],
+            default: "sbpdcl",
+        },
         accountNumber: { type: String, required: true },
         label: { type: String, default: "" },
+        isActive: { type: Boolean, default: true },
         data: { type: mongoose.Schema.Types.Mixed, default: {} },
         lastFetchedAt: { type: Date, default: null, set: sanitizeDate },
         lastRefreshedAt: { type: Date, default: null, set: sanitizeDate },
@@ -25,6 +31,11 @@ const utilityAccountSchema = new mongoose.Schema(
         lastRefreshError: { type: String, default: null },
     },
     { timestamps: true }
+);
+
+utilityAccountSchema.index(
+    { userId: 1, utilityType: 1, provider: 1, accountNumber: 1 },
+    { unique: true }
 );
 
 module.exports = mongoose.model("UtilityAccount", utilityAccountSchema);
