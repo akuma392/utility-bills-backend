@@ -7,6 +7,7 @@ const cors = require("cors");
 const mongoose = require("mongoose");
 const authRouter = require("./routes/auth");
 const profileRouter = require("./routes/profile");
+const passport = require("./config/passport");
 
 const env = require("./config/env");
 const { connectMongo } = require("./db/mongo");
@@ -20,6 +21,7 @@ connectMongo().catch((err) => {
 
 const app = express();
 
+app.set("trust proxy", 1);
 app.use(helmet());
 app.use(
     cors({
@@ -58,6 +60,7 @@ app.use(express.json());
 app.use(express.urlencoded({ extended: false }));
 app.use(cookieParser());
 app.use(express.static(path.join(__dirname, "public")));
+app.use(passport.initialize());
 
 app.get("/health", (req, res) => {
     const mongoState = mongoose.connection.readyState === 1 ? "UP" : "DOWN";
