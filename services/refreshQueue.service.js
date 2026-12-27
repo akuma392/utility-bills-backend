@@ -82,10 +82,12 @@ async function writeUtilityCache(cacheKey, job, payload, now = new Date()) {
     }
 }
 
-async function enqueueUtilityRefresh(job, { force = false } = {}) {
+async function enqueueUtilityRefresh(job, { force = false, wait = false } = {}) {
     const cacheKey = buildCacheKey(job.provider, job.accountNumber);
 
     if (inflight.has(cacheKey)) {
+        const existingTask = inflight.get(cacheKey);
+        if (wait) return await existingTask;
         return true;
     }
 
@@ -134,6 +136,7 @@ async function enqueueUtilityRefresh(job, { force = false } = {}) {
 
             const payload = await provider.fetchByAccountNumber(job.accountNumber);
             await writeUtilityCache(cacheKey, job, payload, new Date());
+            return true;
         })
         .catch(async (err) => {
             console.error(`[refresh] failed for ${cacheKey}:`, err.message);
@@ -146,13 +149,23 @@ async function enqueueUtilityRefresh(job, { force = false } = {}) {
                         lockExpiresAt: null,
                     },
                 }
-            ).catch(() => { });
+            ).catch((cleanupErr) => {
+                console.warn(`[refresh] failed to clear lock for ${cacheKey}:`, cleanupErr.message);
+            });
+            return false;
         })
-        .finally(() => {
+        .finally(async () => {
+            await UtilitySnapshot.findOneAndUpdate(
+                { cacheKey },
+                { $set: { lockExpiresAt: null } }
+            ).catch((cleanupErr) => {
+                console.warn(`[refresh] failed to clear lock for ${cacheKey}:`, cleanupErr.message);
+            });
             inflight.delete(cacheKey);
         });
 
     inflight.set(cacheKey, task);
+    if (wait) return await task;
     return true;
 }
 

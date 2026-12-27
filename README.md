@@ -73,6 +73,8 @@ Utility snapshot refreshes use `REFRESH_LOCK_SECONDS` to set `lockExpiresAt` and
 
 The backend validates Date values before cache, lock, and snapshot writes. Invalid values such as `""`, `Invalid Date`, and non-finite numbers are stored as `null` instead. On startup, existing string-valued `lockExpiresAt`, `fetchedAt`, and `expiresAt` fields are cleaned up so old database documents cannot break account or refresh queries.
 
+Refresh jobs support `wait: true` for callers that should await completion and `wait: false` or `async=true` for queue-only responses. A `finally` cleanup always attempts to set `lockExpiresAt` to `null`, including after successful scrapes and failed retries.
+
 ## CORS
 
 Configure allowed browser origins with `CORS_ORIGIN`. Separate multiple origins with commas:
@@ -248,7 +250,7 @@ Fields:
 - `provider`: optional; defaults to `sbpdcl`
 - `accountNumber`: required; 6–20 digits
 - `label`: optional; maximum 50 characters
-- `wait`: optional; waits up to 40 seconds for the initial snapshot
+- `wait`: optional; waits up to 40 seconds for the initial snapshot; defaults to `true`
 
 Response `201`:
 
@@ -370,7 +372,9 @@ Snapshot source values:
 
 #### `POST /api/utilities/accounts/:accountId/refresh`
 
-Manually refreshes one account. Refresh bypasses the cache TTL and is rate-limited.
+Manually refreshes one account. Refresh bypasses the cache TTL and is rate-limited. By default, the endpoint waits for the Playwright scrape and returns `200` with the refreshed account.
+
+Send `async=true` in the query or request body to queue the refresh and return `202` without waiting.
 
 Response `202`:
 
@@ -388,7 +392,8 @@ Response `202`:
 
 Responses:
 
-- `202`: Refresh queued or already in flight
+- `200`: Refresh completed and updated account data returned
+- `202`: Refresh queued asynchronously
 - `404`: Account not found or inactive
 - `429`: Refresh rate limit exceeded
 

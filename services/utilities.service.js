@@ -66,12 +66,15 @@ async function addUserUtilityAccount({
 
     let queued = false;
     if (!isSnapshotFresh(existingSnap)) {
-        queued = await enqueueUtilityRefresh({
-            userId,
-            utilityType,
-            provider,
-            accountNumber: normalizedAccountNumber,
-        });
+        queued = await enqueueUtilityRefresh(
+            {
+                userId,
+                utilityType,
+                provider,
+                accountNumber: normalizedAccountNumber,
+            },
+            { wait: waitForInitialSync }
+        );
     }
 
     if (waitForInitialSync && !isSnapshotFresh(existingSnap)) {
