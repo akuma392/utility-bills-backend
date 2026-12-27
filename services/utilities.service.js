@@ -108,6 +108,7 @@ async function addUserUtilityAccount({
         userId,
         accountIds: [String(account._id)],
         triggerRefresh: false,
+        liveDataSource: waitForInitialSync,
     });
 
     return { account, view, queued };
@@ -119,6 +120,7 @@ async function getUserUtilityAccounts({
     accountIds,
     triggerRefresh = true,
     forceRefresh = false,
+    liveDataSource = false,
 }) {
     const filter = { userId, isActive: true };
     if (utilityType) filter.utilityType = utilityType;
@@ -141,7 +143,12 @@ async function getUserUtilityAccounts({
 
         const fetchedAtDate = toValidDateOrNull(snap?.fetchedAt);
         const data = fetchedAtDate ? mapSnapshotToData(snap) : null;
-        const isStale = !fetchedAtDate || now - fetchedAtDate.getTime() > TTL_MS;
+        const storedExpiresAt = toValidDateOrNull(snap?.expiresAt);
+        const expiresAtDate = storedExpiresAt
+            || (fetchedAtDate ? toValidDateOrNull(fetchedAtDate.getTime() + TTL_MS) : null);
+        const isStale = !fetchedAtDate
+            || !expiresAtDate
+            || expiresAtDate.getTime() <= now;
 
         // Backfill existing cached snapshots idempotently if not yet recorded
         if (acc.utilityType === "electricity" && snap?.lastRecharge) {
@@ -166,7 +173,7 @@ async function getUserUtilityAccounts({
         }
 
         const dbStatus = snap?.status;
-        let status = "fresh";
+        let status = "cached";
         if (!data) {
             status =
                 dbStatus === "failed"
@@ -176,26 +183,25 @@ async function getUserUtilityAccounts({
                         : "queued";
         } else if (isStale || forceRefresh) {
             status = "stale_refreshing";
+        } else if (liveDataSource && snap?.dataSource === "sbpdcl_portal") {
+            status = "fresh";
         } else if (dbStatus === "failed") {
             status = "failed";
         }
 
-        const expiresAtDate = fetchedAtDate
-            ? toValidDateOrNull(fetchedAtDate.getTime() + TTL_MS)
-            : null;
         const isPortalData = snap?.dataSource === "sbpdcl_portal";
         const source = !data
             ? "pending"
             : isStale
                 ? "db_stale_cache"
-                : isPortalData
+                : liveDataSource && isPortalData
                     ? "sbpdcl_portal"
                     : "db_cache";
         const dataStatus = !data
             ? "pending"
             : isStale
                 ? "cached"
-                : isPortalData
+                : liveDataSource && isPortalData
                     ? "fresh"
                     : "cached";
 

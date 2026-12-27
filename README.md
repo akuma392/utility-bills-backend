@@ -83,6 +83,12 @@ Utility account responses include both ISO timestamps and India-readable timesta
 - `source`: `sbpdcl_portal`, `db_cache`, `db_stale_cache`, or `pending`
 - `sourceLabel`: Human-readable description of where the returned data came from
 
+Normal `GET /api/utilities/accounts` requests are cache-first. A snapshot is stale when `expiresAt` is missing or is at or before the current time. Stale snapshots trigger an automatic Playwright refresh but can remain available in the response as `db_stale_cache` while refreshing. Fresh normal reads return `db_cache`.
+
+In normal account reads, `status` is `cached` for valid database cache data. It becomes `fresh` only when the response comes directly from a successful Playwright/SBPDCL portal refresh.
+
+`POST /api/utilities/accounts/:accountId/refresh` and `POST /api/utilities/refresh-all` mark completed portal scrapes as `sbpdcl_portal` / `fresh` in their direct response.
+
 ## CORS
 
 Configure allowed browser origins with `CORS_ORIGIN`. Separate multiple origins with commas:

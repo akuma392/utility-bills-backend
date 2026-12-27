@@ -76,8 +76,8 @@ router.get("/accounts", async (req, res, next) => {
             .filter(Boolean);
 
         const forceRefresh = req.query.force === "true";
-        // Default to cache-first on normal loads; only trigger refresh when explicitly requested or expired
-        const triggerRefresh = req.query.refresh === "true" || forceRefresh;
+        // Cache-first on normal loads; expired cache is refreshed automatically.
+        const triggerRefresh = req.query.refresh !== "false" || forceRefresh;
 
         const accounts = await getUserUtilityAccounts({
             userId: req.userId,
@@ -154,6 +154,7 @@ router.post("/accounts/:accountId/refresh", refreshLimiter, async (req, res, nex
             accountIds: [String(account._id)],
             triggerRefresh: false,
             forceRefresh: false,
+            liveDataSource: true,
         });
 
         const updatedAccount = refreshedAccounts[0] || null;
@@ -205,6 +206,7 @@ router.post("/refresh-all", refreshLimiter, async (req, res, next) => {
             userId: req.userId,
             triggerRefresh: false,
             forceRefresh: false,
+            liveDataSource: true,
         });
 
         return res.status(200).json({
