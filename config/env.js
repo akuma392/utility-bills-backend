@@ -14,6 +14,7 @@ const envSchema = z.object({
     PLAYWRIGHT_CONCURRENCY: z.coerce.number().int().min(1).max(3).default(1),
     PLAYWRIGHT_DELAY_MS: z.coerce.number().int().min(0).default(2500),
     PLAYWRIGHT_TIMEOUT_MS: z.coerce.number().int().min(5000).default(35000),
+    REFRESH_LOCK_SECONDS: z.coerce.number().int().positive().default(300),
     JWT_SECRET: z.string().min(16),
     JWT_EXPIRES_IN: z.string().default("7d"),
 });

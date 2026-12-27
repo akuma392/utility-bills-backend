@@ -65,6 +65,13 @@ Restart the server after changing CORS or JWT environment values.
 | `PLAYWRIGHT_CONCURRENCY` | No | `1` | Maximum concurrent Playwright jobs |
 | `PLAYWRIGHT_DELAY_MS` | No | `2500` | Delay after a successful refresh |
 | `PLAYWRIGHT_TIMEOUT_MS` | No | `35000` | Browser operation and refresh timeout |
+| `REFRESH_LOCK_SECONDS` | No | `300` | Duration of the Playwright refresh lock |
+
+## Refresh Locks and Date Safety
+
+Utility snapshot refreshes use `REFRESH_LOCK_SECONDS` to set `lockExpiresAt` and prevent concurrent refreshes for the same cache key.
+
+The backend validates Date values before cache, lock, and snapshot writes. Invalid values such as `""`, `Invalid Date`, and non-finite numbers are stored as `null` instead. On startup, existing string-valued `lockExpiresAt`, `fetchedAt`, and `expiresAt` fields are cleaned up so old database documents cannot break account or refresh queries.
 
 ## CORS
 

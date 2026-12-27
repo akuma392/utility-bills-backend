@@ -2,6 +2,7 @@ const env = require("../config/env");
 const UtilitySnapshot = require("../models/UtilitySnapshot");
 const { getProvider } = require("../providers/provider.registry");
 const { recordElectricityRechargeForUser } = require("./monthlySpending.service");
+const { toValidDateOrNull } = require("../utils/date");
 
 const TTL_MS = env.CACHE_TTL_HOURS * 60 * 60 * 1000;
 const LOCK_MS = env.REFRESH_LOCK_SECONDS * 1000;
@@ -34,7 +35,9 @@ function getQueueStats() {
 }
 
 async function writeUtilityCache(cacheKey, job, payload, now = new Date()) {
-    const expiresAt = new Date(now.getTime() + TTL_MS);
+    const nowDate = toValidDateOrNull(now) || new Date();
+    const expiresAt = toValidDateOrNull(nowDate.getTime() + TTL_MS);
+    const fetchedAt = toValidDateOrNull(nowDate);
 
     await UtilitySnapshot.findOneAndUpdate(
         { cacheKey },
@@ -57,7 +60,7 @@ async function writeUtilityCache(cacheKey, job, payload, now = new Date()) {
                 billIssueDate: payload.billIssueDate ?? null,
                 billDueDate: payload.billDueDate ?? null,
                 lastRecharge: payload.lastRecharge ?? null,
-                fetchedAt: now,
+                fetchedAt,
                 expiresAt,
                 status: "fresh",
                 lastError: null,
@@ -72,7 +75,7 @@ async function writeUtilityCache(cacheKey, job, payload, now = new Date()) {
             userId: job.userId,
             accountNumber: payload.accountNumber,
             lastRecharge: payload.lastRecharge,
-            fetchedAt: now,
+            fetchedAt: nowDate,
         }).catch((err) => {
             console.warn("[spending] failed to record recharge:", err.message);
         });
@@ -86,11 +89,13 @@ async function enqueueUtilityRefresh(job, { force = false } = {}) {
         return true;
     }
 
-    const now = new Date();
-    const lockUntil = new Date(now.getTime() + LOCK_MS);
+    const now = toValidDateOrNull(new Date()) || new Date();
+    const lockUntil = toValidDateOrNull(now.getTime() + LOCK_MS);
 
     const existing = await UtilitySnapshot.findOne({ cacheKey }).lean();
-    if (!force && existing?.fetchedAt && existing.expiresAt > now) {
+    const existingFetchedAt = toValidDateOrNull(existing?.fetchedAt);
+    const existingExpiresAt = toValidDateOrNull(existing?.expiresAt);
+    if (!force && existingFetchedAt && existingExpiresAt && existingExpiresAt > now) {
         return false;
     }
 

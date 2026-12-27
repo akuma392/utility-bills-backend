@@ -1,4 +1,5 @@
 const mongoose = require("mongoose");
+const { toValidDateOrNull } = require("../utils/date");
 
 const lastRechargeSchema = new mongoose.Schema(
     {
@@ -39,9 +40,18 @@ const utilitySnapshotSchema = new mongoose.Schema(
             enum: ["fresh", "refreshing", "queued", "failed"],
             default: "queued",
         },
-        lockExpiresAt: { type: Date, default: null },
+        lockExpiresAt: {
+            type: Date,
+            default: null,
+            set: (value) => toValidDateOrNull(value),
+        },
         lastError: { type: String, default: null },
         fetchedAt: { type: Date, default: null },
+        expiresAt: {
+            type: Date,
+            default: null,
+            set: (value) => toValidDateOrNull(value),
+        },
     },
     { timestamps: true }
 );

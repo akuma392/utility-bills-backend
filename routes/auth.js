@@ -22,26 +22,122 @@ const googleClient = GOOGLE_CLIENT_ID
 const oauthStates = new Map();
 const STATE_TTL_MS = 10 * 60 * 1000;
 
+const DEFAULT_FRONTEND_ORIGIN = "https://utility-bills-ui.netlify.app";
+const ALLOWED_FRONTEND_ORIGINS = new Set([
+    "http://localhost:3000",
+    "http://127.0.0.1:3000",
+    DEFAULT_FRONTEND_ORIGIN,
+]);
+
+function normalizeOrigin(origin) {
+    const value = String(origin || "").trim().replace(/\/+$/, "");
+    try {
+        const parsed = new URL(value);
+        return `${parsed.protocol}//${parsed.host}`;
+    } catch {
+        return "";
+    }
+}
+
+function getAllowedFrontendOrigins() {
+    const origins = new Set(ALLOWED_FRONTEND_ORIGINS);
+
+    for (const value of [
+        process.env.FRONTEND_URL,
+        ...(String(env.CORS_ORIGIN || "").split(",")),
+    ]) {
+        const origin = normalizeOrigin(value);
+        if (origin) origins.add(origin);
+    }
+
+    return origins;
+}
+
+function resolveFrontendOrigin(req, stateOrigin) {
+    const origins = getAllowedFrontendOrigins();
+    const requestedOrigin = normalizeOrigin(req.query?.origin);
+    if (origins.has(requestedOrigin)) return requestedOrigin;
+
+    const savedOrigin = normalizeOrigin(stateOrigin);
+    if (origins.has(savedOrigin)) return savedOrigin;
+
+    const envOrigin = normalizeOrigin(process.env.FRONTEND_URL);
+    if (origins.has(envOrigin)) return envOrigin;
+
+    return DEFAULT_FRONTEND_ORIGIN;
+}
+
+function escapeForInlineScript(value) {
+    return JSON.stringify(value).replace(/</g, "\\u003c");
+}
+
+function sendAuthPopupPage(res, frontendOrigin, payload) {
+    res.setHeader("Cross-Origin-Opener-Policy", "same-origin-allow-popups");
+    res.setHeader(
+        "Content-Security-Policy",
+        "default-src 'none'; script-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'"
+    );
+    res.setHeader("Content-Type", "text/html; charset=utf-8");
+
+    const success = payload.type === "GOOGLE_AUTH_SUCCESS";
+    const fallbackUrl = success
+        ? `${frontendOrigin}/#token=${encodeURIComponent(payload.token)}`
+        : `${frontendOrigin}/?auth=google_failed`;
+
+    return res.send(`<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Signing in...</title>
+  </head>
+  <body>
+    <script>
+      (function () {
+        var payload = ${escapeForInlineScript(payload)};
+        var targetOrigin = ${escapeForInlineScript(frontendOrigin)};
+        var fallbackUrl = ${escapeForInlineScript(fallbackUrl)};
+        try {
+          if (window.opener && !window.opener.closed) {
+            window.opener.postMessage(payload, targetOrigin);
+            window.close();
+            return;
+          }
+        } catch (e) {}
+        window.location.replace(fallbackUrl);
+      })();
+    </script>
+  </body>
+</html>`);
+}
+
 function getGoogleCallbackUrl(req) {
     if (GOOGLE_CALLBACK_URL) return GOOGLE_CALLBACK_URL;
     return `${req.protocol}://${req.get("host")}/api/auth/google/callback`;
 }
 
-function createOAuthState() {
+function consumeOAuthState(state) {
+    if (!state) return null;
+    const exp = oauthStates.get(state);
+    const origin = oauthStates.get(`${state}:origin`) || "";
+    oauthStates.delete(state);
+    oauthStates.delete(`${state}:origin`);
+    if (!exp || exp <= Date.now()) return null;
+    return { origin };
+}
+
+function createOAuthState(origin) {
     const now = Date.now();
     for (const [key, exp] of oauthStates.entries()) {
-        if (exp <= now) oauthStates.delete(key);
+        if (key.endsWith(":origin")) continue;
+        if (exp <= now) {
+            oauthStates.delete(key);
+            oauthStates.delete(`${key}:origin`);
+        }
     }
     const state = crypto.randomBytes(24).toString("hex");
     oauthStates.set(state, now + STATE_TTL_MS);
+    oauthStates.set(`${state}:origin`, origin || "");
     return state;
-}
-
-function consumeOAuthState(state) {
-    if (!state) return false;
-    const exp = oauthStates.get(state);
-    oauthStates.delete(state);
-    return Boolean(exp && exp > Date.now());
 }
 
 function signToken(user) {
@@ -166,7 +262,8 @@ router.get("/google", (req, res) => {
         return res.status(503).json({ error: "Google OAuth redirect is not configured on server" });
     }
 
-    const state = createOAuthState();
+    const requestedOrigin = resolveFrontendOrigin(req);
+    const state = createOAuthState(requestedOrigin);
     const callbackUrl = getGoogleCallbackUrl(req);
     const authUrl = googleClient.generateAuthUrl({
         access_type: "online",
@@ -181,15 +278,23 @@ router.get("/google", (req, res) => {
 
 // Redirect callback: GET /api/auth/google/callback -> exchange code and return token + user JSON
 router.get("/google/callback", async (req, res, next) => {
-    try {
-        const code = String(req.query?.code || "");
-        const state = String(req.query?.state || "");
+    const code = String(req.query?.code || "");
+    const state = String(req.query?.state || "");
+    const oauthState = consumeOAuthState(state);
+    const frontendOrigin = resolveFrontendOrigin(req, oauthState?.origin);
 
-        if (!code || !consumeOAuthState(state)) {
-            return res.status(400).json({ error: "Invalid or expired OAuth state" });
+    try {
+        if (!code || !oauthState) {
+            return sendAuthPopupPage(res, frontendOrigin, {
+                type: "GOOGLE_AUTH_FAILURE",
+                error: "Invalid or expired OAuth state",
+            });
         }
         if (!googleClient || !GOOGLE_CLIENT_ID || !GOOGLE_CLIENT_SECRET) {
-            return res.status(503).json({ error: "Google OAuth is not configured on server" });
+            return sendAuthPopupPage(res, frontendOrigin, {
+                type: "GOOGLE_AUTH_FAILURE",
+                error: "Google OAuth is not configured",
+            });
         }
 
         const { tokens } = await googleClient.getToken({
@@ -198,7 +303,10 @@ router.get("/google/callback", async (req, res, next) => {
         });
 
         if (!tokens?.id_token) {
-            return res.status(400).json({ error: "Google did not return an ID token" });
+            return sendAuthPopupPage(res, frontendOrigin, {
+                type: "GOOGLE_AUTH_FAILURE",
+                error: "Google did not return an ID token",
+            });
         }
 
         const ticket = await googleClient.verifyIdToken({
@@ -209,10 +317,19 @@ router.get("/google/callback", async (req, res, next) => {
         const user = await upsertGoogleUser(ticket.getPayload());
         const token = signToken(user);
 
-        return res.json({ token, user: serializeUser(user) });
+        return sendAuthPopupPage(res, frontendOrigin, {
+            type: "GOOGLE_AUTH_SUCCESS",
+            token,
+            user: serializeUser(user),
+        });
     } catch (err) {
         console.error("[auth/google/callback] error:", err.message);
-        return next(err);
+        return sendAuthPopupPage(res, frontendOrigin, {
+            type: "GOOGLE_AUTH_FAILURE",
+            error: err.status === 400 || err.status === 401
+                ? err.message
+                : "Google authentication failed",
+        });
     }
 });
 

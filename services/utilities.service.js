@@ -3,6 +3,7 @@ const UtilityAccount = require("../models/UtilityAccount");
 const UtilitySnapshot = require("../models/UtilitySnapshot");
 const { buildCacheKey, enqueueUtilityRefresh } = require("./refreshQueue.service");
 const { recordElectricityRechargeForUser } = require("./monthlySpending.service");
+const { toValidDateOrNull } = require("../utils/date");
 
 const TTL_MS = env.CACHE_TTL_HOURS * 60 * 60 * 1000;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -30,7 +31,9 @@ function mapSnapshotToData(doc) {
 
 function isSnapshotFresh(doc, now = Date.now()) {
     if (!doc?.fetchedAt) return false;
-    return now - new Date(doc.fetchedAt).getTime() <= TTL_MS;
+    const fetchedAt = toValidDateOrNull(doc.fetchedAt);
+    if (!fetchedAt) return false;
+    return now - fetchedAt.getTime() <= TTL_MS;
 }
 
 async function addUserUtilityAccount({
@@ -116,8 +119,8 @@ async function getUserUtilityAccounts({
         const key = keys[i];
         const snap = snapMap.get(key);
 
-        const data = snap?.fetchedAt ? mapSnapshotToData(snap) : null;
-        const fetchedAtDate = snap?.fetchedAt ? new Date(snap.fetchedAt) : null;
+        const fetchedAtDate = toValidDateOrNull(snap?.fetchedAt);
+        const data = fetchedAtDate ? mapSnapshotToData(snap) : null;
         const isStale = !fetchedAtDate || now - fetchedAtDate.getTime() > TTL_MS;
 
         // Backfill existing cached snapshots idempotently if not yet recorded
@@ -158,7 +161,7 @@ async function getUserUtilityAccounts({
         }
 
         const expiresAtDate = fetchedAtDate
-            ? new Date(fetchedAtDate.getTime() + TTL_MS)
+            ? toValidDateOrNull(fetchedAtDate.getTime() + TTL_MS)
             : null;
 
         views.push({
