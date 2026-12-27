@@ -134,7 +134,7 @@ router.post("/accounts/:accountId/refresh", refreshLimiter, async (req, res, nex
                 userId: req.userId,
                 accountId: String(account._id),
                 utilityType: account.utilityType,
-                provider: account.provider,
+                provider: account.provider || "sbpdcl",
                 accountNumber: account.accountNumber,
             },
             { force: true, wait: !asyncMode }
@@ -157,6 +157,16 @@ router.post("/accounts/:accountId/refresh", refreshLimiter, async (req, res, nex
         });
 
         const updatedAccount = refreshedAccounts[0] || null;
+
+        if (jobResult === false) {
+            return res.status(502).json({
+                accountId: String(account._id),
+                account: updatedAccount,
+                refreshed: false,
+                job: false,
+                queue: getQueueStats(),
+            });
+        }
 
         return res.status(200).json({
             accountId: String(account._id),
@@ -184,7 +194,7 @@ router.post("/refresh-all", refreshLimiter, async (req, res, next) => {
                     userId: req.userId,
                     accountId: String(account._id),
                     utilityType: account.utilityType,
-                    provider: account.provider,
+                    provider: account.provider || "sbpdcl",
                     accountNumber: account.accountNumber,
                 },
                 { force: true, wait: true }

@@ -35,6 +35,11 @@ const utilitySnapshotSchema = new mongoose.Schema(
         billIssueDate: { type: String, default: null },
         billDueDate: { type: String, default: null },
         lastRecharge: { type: lastRechargeSchema, default: null },
+        dataSource: {
+            type: String,
+            enum: ["pending", "sbpdcl_portal", "db_cache"],
+            default: "pending",
+        },
         status: {
             type: String,
             enum: ["fresh", "refreshing", "queued", "failed"],

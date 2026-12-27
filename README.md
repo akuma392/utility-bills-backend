@@ -75,6 +75,14 @@ The backend validates Date values before cache, lock, and snapshot writes. Inval
 
 Refresh jobs support `wait: true` for callers that should await completion and `wait: false` or `async=true` for queue-only responses. A `finally` cleanup always attempts to set `lockExpiresAt` to `null`, including after successful scrapes and failed retries.
 
+Utility account responses include both ISO timestamps and India-readable timestamps:
+
+- `fetchedAt` / `cacheExpiresAt`: ISO 8601 values
+- `fetchedAtReadable` / `cacheExpiresAtReadable`: human-readable `Asia/Kolkata` values
+- `dataStatus`: `fresh`, `cached`, or `pending`
+- `source`: `sbpdcl_portal`, `db_cache`, `db_stale_cache`, or `pending`
+- `sourceLabel`: Human-readable description of where the returned data came from
+
 ## CORS
 
 Configure allowed browser origins with `CORS_ORIGIN`. Separate multiple origins with commas:

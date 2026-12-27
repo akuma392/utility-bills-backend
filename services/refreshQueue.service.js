@@ -12,7 +12,8 @@ let queue = null;
 const inflight = new Map();
 
 function buildCacheKey(provider, accountNumber) {
-    return `utility:${String(provider).toLowerCase()}:${String(accountNumber).trim()}`;
+    const providerId = String(provider || "sbpdcl").toLowerCase();
+    return `utility:${providerId}:${String(accountNumber).trim()}`;
 }
 
 async function getQueue() {
@@ -60,6 +61,7 @@ async function writeUtilityCache(cacheKey, job, payload, now = new Date()) {
                 billIssueDate: payload.billIssueDate ?? null,
                 billDueDate: payload.billDueDate ?? null,
                 lastRecharge: payload.lastRecharge ?? null,
+                dataSource: "sbpdcl_portal",
                 fetchedAt,
                 expiresAt,
                 status: "fresh",
@@ -83,7 +85,8 @@ async function writeUtilityCache(cacheKey, job, payload, now = new Date()) {
 }
 
 async function enqueueUtilityRefresh(job, { force = false, wait = false } = {}) {
-    const cacheKey = buildCacheKey(job.provider, job.accountNumber);
+    const providerId = String(job.provider || "sbpdcl").toLowerCase();
+    const cacheKey = buildCacheKey(providerId, job.accountNumber);
 
     if (inflight.has(cacheKey)) {
         const existingTask = inflight.get(cacheKey);
@@ -114,7 +117,7 @@ async function enqueueUtilityRefresh(job, { force = false, wait = false } = {}) 
             $set: {
                 cacheKey,
                 utilityType: job.utilityType,
-                provider: job.provider,
+                provider: providerId,
                 accountNumber: job.accountNumber,
                 status: "refreshing",
                 lockExpiresAt: lockUntil,
@@ -129,10 +132,7 @@ async function enqueueUtilityRefresh(job, { force = false, wait = false } = {}) 
 
     const task = q
         .add(async () => {
-            const provider = getProvider(job.provider);
-            if (!provider) {
-                throw new Error(`Unsupported utility provider: ${job.provider}`);
-            }
+            const provider = getProvider(job.utilityType, providerId);
 
             const payload = await provider.fetchByAccountNumber(job.accountNumber);
             await writeUtilityCache(cacheKey, job, payload, new Date());

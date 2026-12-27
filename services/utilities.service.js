@@ -8,6 +8,23 @@ const { toValidDateOrNull } = require("../utils/date");
 const TTL_MS = env.CACHE_TTL_HOURS * 60 * 60 * 1000;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+function formatReadableDate(value) {
+    const date = toValidDateOrNull(value);
+    if (!date) return null;
+
+    return new Intl.DateTimeFormat("en-IN", {
+        timeZone: "Asia/Kolkata",
+        day: "2-digit",
+        month: "2-digit",
+        year: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+        hour12: true,
+        timeZoneName: "short",
+    }).format(date);
+}
+
 function mapSnapshotToData(doc) {
     return {
         utilityType: doc.utilityType,
@@ -141,7 +158,7 @@ async function getUserUtilityAccounts({
                 {
                     userId,
                     utilityType: acc.utilityType,
-                    provider: acc.provider,
+                    provider: acc.provider || "sbpdcl",
                     accountNumber: acc.accountNumber,
                 },
                 { force: forceRefresh }
@@ -166,18 +183,41 @@ async function getUserUtilityAccounts({
         const expiresAtDate = fetchedAtDate
             ? toValidDateOrNull(fetchedAtDate.getTime() + TTL_MS)
             : null;
+        const isPortalData = snap?.dataSource === "sbpdcl_portal";
+        const source = !data
+            ? "pending"
+            : isStale
+                ? "db_stale_cache"
+                : isPortalData
+                    ? "sbpdcl_portal"
+                    : "db_cache";
+        const dataStatus = !data
+            ? "pending"
+            : isStale
+                ? "cached"
+                : isPortalData
+                    ? "fresh"
+                    : "cached";
 
         views.push({
             accountId: String(acc._id),
             utilityType: acc.utilityType,
-            provider: acc.provider,
+            provider: acc.provider || "sbpdcl",
             accountNumber: acc.accountNumber,
             label: acc.label ?? null,
             data,
             fetchedAt: fetchedAtDate ? fetchedAtDate.toISOString() : null,
+            fetchedAtReadable: formatReadableDate(fetchedAtDate),
             cacheExpiresAt: expiresAtDate ? expiresAtDate.toISOString() : null,
+            cacheExpiresAtReadable: formatReadableDate(expiresAtDate),
             isStale,
-            source: data ? (isStale ? "db_stale_cache" : "db_cache") : "pending",
+            dataStatus,
+            source,
+            sourceLabel: dataStatus === "fresh"
+                ? "Fresh data from SBPDCL portal"
+                : dataStatus === "cached"
+                    ? "Cached data from database"
+                    : "Data pending",
             status,
             lastError: snap?.lastError ?? null,
         });
