@@ -142,14 +142,15 @@ async function getUserUtilityAccounts({
     for (let i = 0; i < accounts.length; i++) {
         const acc = accounts[i];
         const key = keys[i];
-        const snap = snapMap.get(key);
+        let snap = snapMap.get(key);
+        let didLiveRefresh = false;
 
-        const fetchedAtDate = toValidDateOrNull(snap?.fetchedAt);
-        const data = fetchedAtDate ? mapSnapshotToData(snap) : null;
+        let fetchedAtDate = toValidDateOrNull(snap?.fetchedAt);
+        let data = fetchedAtDate ? mapSnapshotToData(snap) : null;
         const storedExpiresAt = toValidDateOrNull(snap?.expiresAt);
-        const expiresAtDate = storedExpiresAt
+        let expiresAtDate = storedExpiresAt
             || (fetchedAtDate ? toValidDateOrNull(fetchedAtDate.getTime() + TTL_MS) : null);
-        const isStale = !fetchedAtDate
+        let isStale = !fetchedAtDate
             || !expiresAtDate
             || expiresAtDate.getTime() <= now;
 
@@ -164,15 +165,32 @@ async function getUserUtilityAccounts({
         }
 
         if (triggerRefresh && (forceRefresh || isStale)) {
-            await enqueueUtilityRefresh(
+            const refreshSucceeded = await enqueueUtilityRefresh(
                 {
                     userId,
                     utilityType: acc.utilityType,
                     provider: acc.provider || "sbpdcl",
                     accountNumber: acc.accountNumber,
                 },
-                { force: forceRefresh }
+                { force: true, wait: true }
             );
+
+            if (refreshSucceeded) {
+                snap = await UtilitySnapshot.findOne({ cacheKey: key }).lean();
+                snapMap.set(key, snap);
+                didLiveRefresh = true;
+
+                fetchedAtDate = toValidDateOrNull(snap?.fetchedAt);
+                data = fetchedAtDate ? mapSnapshotToData(snap) : null;
+                const refreshedExpiresAt = toValidDateOrNull(snap?.expiresAt);
+                expiresAtDate = refreshedExpiresAt
+                    || (fetchedAtDate
+                        ? toValidDateOrNull(fetchedAtDate.getTime() + TTL_MS)
+                        : null);
+                isStale = !fetchedAtDate
+                    || !expiresAtDate
+                    || expiresAtDate.getTime() <= now;
+            }
         }
 
         const dbStatus = snap?.status;
@@ -184,9 +202,9 @@ async function getUserUtilityAccounts({
                     : dbStatus === "refreshing"
                         ? "refreshing"
                         : "queued";
-        } else if (isStale || forceRefresh) {
+        } else if (isStale) {
             status = "stale_refreshing";
-        } else if (liveDataSource && snap?.dataSource === "sbpdcl_portal") {
+        } else if ((liveDataSource || didLiveRefresh) && snap?.dataSource === "sbpdcl_portal") {
             status = "fresh";
         } else if (dbStatus === "failed") {
             status = "failed";
@@ -197,14 +215,14 @@ async function getUserUtilityAccounts({
             ? "pending"
             : isStale
                 ? "db_stale_cache"
-                : liveDataSource && isPortalData
+                : (liveDataSource || didLiveRefresh) && isPortalData
                     ? "sbpdcl_portal"
                     : "db_cache";
         const dataStatus = !data
             ? "pending"
             : isStale
                 ? "cached"
-                : liveDataSource && isPortalData
+                : (liveDataSource || didLiveRefresh) && isPortalData
                     ? "fresh"
                     : "cached";
 
