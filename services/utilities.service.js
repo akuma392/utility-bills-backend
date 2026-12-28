@@ -6,7 +6,6 @@ const { recordElectricityRechargeForUser } = require("./monthlySpending.service"
 const { toValidDateOrNull } = require("../utils/date");
 
 const TTL_MS = env.CACHE_TTL_HOURS * 60 * 60 * 1000;
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function formatReadableDate(value) {
     const date = toValidDateOrNull(value);
@@ -63,6 +62,36 @@ async function addUserUtilityAccount({
     waitTimeoutMs = 40000,
 }) {
     const normalizedAccountNumber = String(accountNumber).trim();
+    const key = buildCacheKey(provider, normalizedAccountNumber);
+    const existingAccount = await UtilityAccount.findOne({
+        userId,
+        utilityType,
+        provider,
+        accountNumber: normalizedAccountNumber,
+    }).lean();
+    const existingSnap = await UtilitySnapshot.findOne({ cacheKey: key }).lean();
+
+    let queued = false;
+    if (!isSnapshotFresh(existingSnap)) {
+        queued = await enqueueUtilityRefresh(
+            {
+                userId,
+                utilityType,
+                provider,
+                accountNumber: normalizedAccountNumber,
+            },
+            { force: true, wait: true }
+        );
+
+        if (!queued) {
+            if (!existingAccount) {
+                await UtilitySnapshot.deleteOne({ cacheKey: key });
+            }
+            const err = new Error("Account number is invalid or could not be validated");
+            err.status = 400;
+            throw err;
+        }
+    }
 
     const account = await UtilityAccount.findOneAndUpdate(
         { userId, utilityType, provider, accountNumber: normalizedAccountNumber },
@@ -77,32 +106,6 @@ async function addUserUtilityAccount({
         },
         { upsert: true, new: true }
     );
-
-    const key = buildCacheKey(provider, normalizedAccountNumber);
-    const existingSnap = await UtilitySnapshot.findOne({ cacheKey: key }).lean();
-
-    let queued = false;
-    if (!isSnapshotFresh(existingSnap)) {
-        queued = await enqueueUtilityRefresh(
-            {
-                userId,
-                utilityType,
-                provider,
-                accountNumber: normalizedAccountNumber,
-            },
-            { wait: waitForInitialSync }
-        );
-    }
-
-    if (waitForInitialSync && !isSnapshotFresh(existingSnap)) {
-        const deadline = Date.now() + waitTimeoutMs;
-        while (Date.now() < deadline) {
-            await sleep(1500);
-            const snap = await UtilitySnapshot.findOne({ cacheKey: key }).lean();
-            if (snap?.fetchedAt && isSnapshotFresh(snap)) break;
-            if (snap?.status === "failed" && !snap?.fetchedAt) break;
-        }
-    }
 
     const [view] = await getUserUtilityAccounts({
         userId,

@@ -85,6 +85,8 @@ Utility account responses include both ISO timestamps and India-readable timesta
 
 Normal `GET /api/utilities/accounts` requests are cache-first. A snapshot is stale when `expiresAt` is missing or is at or before the current time. Stale snapshots trigger an automatic Playwright refresh but can remain available in the response as `db_stale_cache` while refreshing. Fresh normal reads return `db_cache`.
 
+`POST /api/utilities/accounts` validates a new account through Playwright before creating it in MongoDB. If scraping fails or no account data is returned, the API responds with `400 Account number is invalid or could not be validated` and does not store the account or snapshot.
+
 In normal account reads, `status` is `cached` for valid database cache data. It becomes `fresh` only when the response comes directly from a successful Playwright/SBPDCL portal refresh.
 
 `POST /api/utilities/accounts/:accountId/refresh` and `POST /api/utilities/refresh-all` mark completed portal scrapes as `sbpdcl_portal` / `fresh` in their direct response.

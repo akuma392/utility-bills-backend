@@ -135,6 +135,9 @@ async function enqueueUtilityRefresh(job, { force = false, wait = false } = {}) 
             const provider = getProvider(job.utilityType, providerId);
 
             const payload = await provider.fetchByAccountNumber(job.accountNumber);
+            if (!payload || !payload.accountNumber) {
+                throw new Error("Account number is invalid or no account data was returned");
+            }
             await writeUtilityCache(cacheKey, job, payload, new Date());
             return true;
         })
