@@ -220,7 +220,7 @@ router.post("/refresh-all", refreshLimiter, async (req, res, next) => {
 });
 
 // Soft-delete an account
-router.delete("/accounts/:accountId", async (req, res, next) => {
+async function softDeleteUtilityAccount(req, res, next) {
     try {
         const { accountId } = req.params;
         if (!isValidObjectId(accountId)) {
@@ -228,16 +228,24 @@ router.delete("/accounts/:accountId", async (req, res, next) => {
         }
 
         const updated = await UtilityAccount.findOneAndUpdate(
-            { _id: accountId, userId: req.userId },
+            { _id: accountId, userId: req.userId, isActive: true },
             { $set: { isActive: false, lockExpiresAt: null } },
             { new: true }
         );
 
         if (!updated) return res.status(404).json({ error: "Utility account not found" });
-        return res.json({ removed: true, accountId: String(updated._id) });
+        return res.json({
+            removed: true,
+            accountId: String(updated._id),
+            utilityType: updated.utilityType,
+            provider: updated.provider || null,
+        });
     } catch (err) {
         return next(err);
     }
-});
+}
+
+router.delete("/accounts/:accountId", softDeleteUtilityAccount);
+router.delete("/accounts/:accountId/delete", softDeleteUtilityAccount);
 
 module.exports = router;

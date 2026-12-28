@@ -447,6 +447,14 @@ Responses:
 - `404`: Account not found
 - `401`: Missing or invalid JWT
 
+The following alias is also available:
+
+```http
+DELETE /api/utilities/accounts/:accountId/delete
+```
+
+Both delete routes require authentication, validate the account ID, and only deactivate accounts owned by the authenticated user. They work with all utility types and providers.
+
 ## Error Responses
 
 Validation and route errors use JSON:

@@ -12,7 +12,6 @@ const utilityAccountSchema = new mongoose.Schema(
         utilityType: { type: String, default: "electricity" },
         provider: {
             type: String,
-            enum: ["sbpdcl"],
             default: "sbpdcl",
         },
         accountNumber: { type: String, required: true },
