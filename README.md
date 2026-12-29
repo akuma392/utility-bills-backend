@@ -34,9 +34,12 @@ utility-bills-backend/
 ├── routes/
 │   ├── auth.js
 │   └── utilities.js
-└── services/
+├── services/
     ├── refreshQueue.service.js
     └── utilities.service.js
+└── utils/
+    ├── date.js
+    └── utility.js
 ```
 
 ## Setup
@@ -52,20 +55,20 @@ Restart the server after changing CORS or JWT environment values.
 
 ## Environment Variables
 
-| Variable | Required | Default | Description |
-|---|---:|---|---|
-| `PORT` | No | `4000` | HTTP server port |
-| `NODE_ENV` | No | `development` | Runtime environment |
-| `CORS_ORIGIN` | No | `*` | Comma-separated allowed origins. Supports wildcards such as `https://*.netlify.app` |
-| `MONGODB_URI` | Yes | - | MongoDB connection URI |
-| `JWT_SECRET` | Yes | - | Secret used to sign and verify JWTs |
-| `JWT_EXPIRES_IN` | No | `7d` | JWT lifetime, such as `7d` or `24h` |
-| `SBPDCL_PORTAL_URL` | No | SBPDCL portal URL | Portal used by Playwright |
-| `CACHE_TTL_HOURS` | No | `6` | Utility snapshot cache lifetime |
-| `PLAYWRIGHT_CONCURRENCY` | No | `1` | Maximum concurrent Playwright jobs |
-| `PLAYWRIGHT_DELAY_MS` | No | `2500` | Delay after a successful refresh |
-| `PLAYWRIGHT_TIMEOUT_MS` | No | `35000` | Browser operation and refresh timeout |
-| `REFRESH_LOCK_SECONDS` | No | `300` | Duration of the Playwright refresh lock |
+| Variable                 | Required | Default           | Description                                                                         |
+| ------------------------ | -------: | ----------------- | ----------------------------------------------------------------------------------- |
+| `PORT`                   |       No | `4000`            | HTTP server port                                                                    |
+| `NODE_ENV`               |       No | `development`     | Runtime environment                                                                 |
+| `CORS_ORIGIN`            |       No | `*`               | Comma-separated allowed origins. Supports wildcards such as `https://*.netlify.app` |
+| `MONGODB_URI`            |      Yes | -                 | MongoDB connection URI                                                              |
+| `JWT_SECRET`             |      Yes | -                 | Secret used to sign and verify JWTs                                                 |
+| `JWT_EXPIRES_IN`         |       No | `7d`              | JWT lifetime, such as `7d` or `24h`                                                 |
+| `SBPDCL_PORTAL_URL`      |       No | SBPDCL portal URL | Portal used by Playwright                                                           |
+| `CACHE_TTL_HOURS`        |       No | `6`               | Utility snapshot cache lifetime                                                     |
+| `PLAYWRIGHT_CONCURRENCY` |       No | `1`               | Maximum concurrent Playwright jobs                                                  |
+| `PLAYWRIGHT_DELAY_MS`    |       No | `2500`            | Delay after a successful refresh                                                    |
+| `PLAYWRIGHT_TIMEOUT_MS`  |       No | `35000`           | Browser operation and refresh timeout                                               |
+| `REFRESH_LOCK_SECONDS`   |       No | `300`             | Duration of the Playwright refresh lock                                             |
 
 ## Refresh Locks and Date Safety
 
@@ -232,6 +235,51 @@ Responses:
 - `401`: Missing, expired, or invalid token
 - `404`: User not found
 
+#### `GET /api/profile`
+
+Protected. Returns the profile, active utility accounts, and current/previous electricity recharge totals.
+
+Electricity accounts include the account number, label, latest recharge amount, and latest recharge date. The `monthlyBill` array contains the latest six calendar months; entries older than six months are removed from stored monthly spending data.
+
+Example response:
+
+```json
+{
+  "profile": {
+    "id": "<userId>",
+    "name": "Abhi Sonal",
+    "email": "abhi@example.com",
+    "avatarUrl": "",
+    "authProvider": "local",
+    "role": "user"
+  },
+  "accountCount": 4,
+  "accounts": [
+    {
+      "accountId": "<accountId>",
+      "utilityType": "electricity",
+      "provider": "sbpdcl",
+      "accountNumber": "",
+      "label": "Home main",
+      "lastRecharge": 1000,
+      "lastRechargeDate": "2026-12-17 12:38:23.0"
+    }
+  ],
+  "monthlyBill": [
+    {
+      "month": "2026-11",
+      "electricity": 1000,
+      "total": 1000
+    },
+    {
+      "month": "2026-12",
+      "electricity": 1250,
+      "total": 1250
+    }
+  ]
+}
+```
+
 ---
 
 ### Utilities
@@ -240,8 +288,8 @@ All utility routes require JWT authentication.
 
 Supported providers:
 
-| Utility type | Provider |
-|---|---|
+| Utility type  | Provider |
+| ------------- | -------- |
 | `electricity` | `sbpdcl` |
 
 Account number validation requires 6–20 digits.
@@ -317,12 +365,12 @@ Lists active utility accounts and MongoDB snapshot data.
 
 Query parameters:
 
-| Parameter | Type | Description |
-|---|---|---|
-| `type` | string | Filter by utility type |
-| `accountIds` | string | Comma-separated account IDs |
-| `refresh` | boolean | Set to `false` to disable automatic stale refresh |
-| `force` | boolean | Set to `true` to force refresh |
+| Parameter    | Type    | Description                                       |
+| ------------ | ------- | ------------------------------------------------- |
+| `type`       | string  | Filter by utility type                            |
+| `accountIds` | string  | Comma-separated account IDs                       |
+| `refresh`    | boolean | Set to `false` to disable automatic stale refresh |
+| `force`      | boolean | Set to `true` to force refresh                    |
 
 Example:
 

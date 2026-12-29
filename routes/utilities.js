@@ -1,9 +1,14 @@
 const express = require("express");
-const mongoose = require("mongoose");
 const rateLimit = require("express-rate-limit");
-const { z } = require("zod");
 const { requireAuth } = require("../middleware/auth.middleware");
 const UtilityAccount = require("../models/UtilityAccount");
+const {
+    addAccountSchema,
+    isValidObjectId,
+    parseUtilityType,
+    parseAccountIds,
+    softDeleteUtilityAccount,
+} = require("../utils/utility");
 const {
     addUserUtilityAccount,
     getUserUtilityAccounts,
@@ -23,18 +28,6 @@ const refreshLimiter = rateLimit({
     standardHeaders: true,
     legacyHeaders: false,
 });
-
-const addAccountSchema = z.object({
-    utilityType: z.enum(["electricity"]).default("electricity"),
-    provider: z.string().default("sbpdcl"),
-    accountNumber: z.string().regex(/^\d{6,20}$/, "Invalid CA/customer number"),
-    label: z.string().max(50).optional(),
-    wait: z.boolean().optional().default(true),
-});
-
-function isValidObjectId(id) {
-    return mongoose.Types.ObjectId.isValid(id);
-}
 
 // Add a CA/customer number (uses DB cache if < 6h, otherwise runs/queues Playwright)
 router.post("/accounts", async (req, res, next) => {
@@ -65,15 +58,8 @@ router.post("/accounts", async (req, res, next) => {
 // List accounts from DB cache; auto-triggers Playwright only if cache expired (or ?force=true)
 router.get("/accounts", async (req, res, next) => {
     try {
-        const typeParam = req.query.type;
-        const utilityType = ["electricity", "lpg", "water", "broadband", "other"].includes(typeParam)
-            ? typeParam
-            : undefined;
-
-        const accountIds = String(req.query.accountIds || "")
-            .split(",")
-            .map((s) => s.trim())
-            .filter(Boolean);
+        const utilityType = parseUtilityType(req.query.type);
+        const accountIds = parseAccountIds(req.query.accountIds);
 
         const forceRefresh = req.query.force === "true";
         // Cache-first on normal loads; expired cache is refreshed automatically.
@@ -218,32 +204,6 @@ router.post("/refresh-all", refreshLimiter, async (req, res, next) => {
         return next(err);
     }
 });
-
-// Soft-delete an account
-async function softDeleteUtilityAccount(req, res, next) {
-    try {
-        const { accountId } = req.params;
-        if (!isValidObjectId(accountId)) {
-            return res.status(400).json({ error: "Invalid accountId" });
-        }
-
-        const updated = await UtilityAccount.findOneAndUpdate(
-            { _id: accountId, userId: req.userId, isActive: true },
-            { $set: { isActive: false, lockExpiresAt: null } },
-            { new: true }
-        );
-
-        if (!updated) return res.status(404).json({ error: "Utility account not found" });
-        return res.json({
-            removed: true,
-            accountId: String(updated._id),
-            utilityType: updated.utilityType,
-            provider: updated.provider || null,
-        });
-    } catch (err) {
-        return next(err);
-    }
-}
 
 router.delete("/accounts/:accountId", softDeleteUtilityAccount);
 router.delete("/accounts/:accountId/delete", softDeleteUtilityAccount);
