@@ -8,6 +8,7 @@ const {
     parseUtilityType,
     parseAccountIds,
     softDeleteUtilityAccount,
+    getUtilityAccountDetails,
 } = require("../utils/utility");
 const {
     addUserUtilityAccount,
@@ -90,6 +91,24 @@ router.get("/spending", async (req, res, next) => {
         const months = Math.min(24, Math.max(1, Number(req.query.months || 6)));
         const series = await getUserMonthlySpending(req.userId, months);
         return res.json({ months: series });
+    } catch (err) {
+        return next(err);
+    }
+});
+
+router.get("/accounts/:accountId/details", async (req, res, next) => {
+    try {
+        const { accountId } = req.params;
+        if (!isValidObjectId(accountId)) {
+            return res.status(400).json({ error: "Invalid accountId" });
+        }
+
+        const details = await getUtilityAccountDetails(req.userId, accountId);
+        if (!details) {
+            return res.status(404).json({ error: "Utility account not found" });
+        }
+
+        return res.json(details);
     } catch (err) {
         return next(err);
     }

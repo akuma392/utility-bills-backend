@@ -4,9 +4,10 @@ const User = require("../models/User");
 const UtilityAccount = require("../models/UtilityAccount");
 const UtilitySnapshot = require("../models/UtilitySnapshot");
 const { getUserMonthlySpending } = require("../services/monthlySpending.service");
-const { buildCacheKey } = require("../services/refreshQueue.service");
+const { toValidDateOrNull } = require("./date");
 
 const UTILITY_TYPES = ["electricity", "lpg", "water", "broadband", "other"];
+const HISTORY_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
 
 const addAccountSchema = z.object({
     utilityType: z.enum(["electricity"]).default("electricity"),
@@ -29,6 +30,72 @@ function parseAccountIds(value) {
         .split(",")
         .map((id) => id.trim())
         .filter(Boolean);
+}
+
+function buildCacheKey(provider, accountNumber) {
+    const providerId = String(provider || "sbpdcl").toLowerCase();
+    return `utility:${providerId}:${String(accountNumber).trim()}`;
+}
+
+function getLocalDateKey(date) {
+    const parts = new Intl.DateTimeFormat("en-GB", {
+        timeZone: "Asia/Kolkata",
+        day: "2-digit",
+        month: "2-digit",
+        year: "numeric",
+    }).formatToParts(date);
+    const values = Object.fromEntries(parts.map(({ type, value }) => [type, value]));
+    return `${values.day}/${values.month}/${values.year}`;
+}
+
+async function recordAccountBalanceHistory({
+    accountId,
+    utilityType,
+    provider,
+    accountNumber,
+    amount,
+    recordedAt = new Date(),
+}) {
+    if (amount === null || amount === undefined || amount === "") return;
+    const numericAmount = Number(amount);
+    const timestamp = toValidDateOrNull(recordedAt);
+    if (!Number.isFinite(numericAmount) || !timestamp) return;
+
+    const filter = accountId
+        ? { _id: accountId, isActive: true }
+        : { utilityType, provider, accountNumber, isActive: true };
+    const accounts = await UtilityAccount.find(filter);
+    const cutoff = timestamp.getTime() - HISTORY_WINDOW_MS;
+    const dateKey = getLocalDateKey(timestamp);
+
+    for (const account of accounts) {
+        const history = (account.history || [])
+            .map((day) => ({
+                date: day.date,
+                readings: (day.readings || []).filter((reading) => {
+                    const time = toValidDateOrNull(reading.time);
+                    return time && time.getTime() >= cutoff;
+                }),
+            }))
+            .filter((day) => day.readings.length > 0);
+
+        let day = history.find((entry) => entry.date === dateKey);
+        if (!day) {
+            day = { date: dateKey, readings: [] };
+            history.push(day);
+        }
+
+        day.readings.push({ amount: numericAmount, time: timestamp });
+        history.sort((left, right) => {
+            const [leftDay, leftMonth, leftYear] = left.date.split("/").map(Number);
+            const [rightDay, rightMonth, rightYear] = right.date.split("/").map(Number);
+            return (leftYear * 10000 + leftMonth * 100 + leftDay)
+                - (rightYear * 10000 + rightMonth * 100 + rightDay);
+        });
+
+        account.history = history;
+        await account.save();
+    }
 }
 
 async function softDeleteUtilityAccount(req, res, next) {
@@ -57,6 +124,27 @@ async function softDeleteUtilityAccount(req, res, next) {
     } catch (err) {
         return next(err);
     }
+}
+
+async function getUtilityAccountDetails(userId, accountId) {
+    const account = await UtilityAccount.findOne({
+        _id: accountId,
+        userId,
+        isActive: true,
+    }).lean();
+    if (!account) return null;
+
+    const cacheKey = buildCacheKey(account.provider || "sbpdcl", account.accountNumber);
+    const snapshot = await UtilitySnapshot.findOne({ cacheKey })
+        .select("consumerName availableBalance")
+        .lean();
+
+    return {
+        accountNumber: account.accountNumber,
+        consumerName: snapshot?.consumerName ?? account.data?.consumerName ?? null,
+        availableBalance: snapshot?.availableBalance ?? account.data?.availableBalance ?? null,
+        history: account.history || [],
+    };
 }
 
 async function getProfileResponse(userId) {
@@ -121,6 +209,9 @@ module.exports = {
     isValidObjectId,
     parseUtilityType,
     parseAccountIds,
+    buildCacheKey,
+    recordAccountBalanceHistory,
     softDeleteUtilityAccount,
+    getUtilityAccountDetails,
     getProfileResponse,
 };

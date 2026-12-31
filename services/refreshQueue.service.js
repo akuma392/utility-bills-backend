@@ -2,6 +2,7 @@ const env = require("../config/env");
 const UtilitySnapshot = require("../models/UtilitySnapshot");
 const { getProvider } = require("../providers/provider.registry");
 const { recordElectricityRechargeForUser } = require("./monthlySpending.service");
+const { buildCacheKey, recordAccountBalanceHistory } = require("../utils/utility");
 const { toValidDateOrNull } = require("../utils/date");
 
 const TTL_MS = env.CACHE_TTL_HOURS * 60 * 60 * 1000;
@@ -10,11 +11,6 @@ const LOCK_MS = env.REFRESH_LOCK_SECONDS * 1000;
 let queuePromise = null;
 let queue = null;
 const inflight = new Map();
-
-function buildCacheKey(provider, accountNumber) {
-    const providerId = String(provider || "sbpdcl").toLowerCase();
-    return `utility:${providerId}:${String(accountNumber).trim()}`;
-}
 
 async function getQueue() {
     if (queue) return queue;
@@ -71,6 +67,15 @@ async function writeUtilityCache(cacheKey, job, payload, now = new Date()) {
         },
         { upsert: true, new: true }
     );
+
+    await recordAccountBalanceHistory({
+        accountId: job.accountId,
+        utilityType: job.utilityType,
+        provider: job.provider,
+        accountNumber: job.accountNumber,
+        amount: payload.availableBalance,
+        recordedAt: fetchedAt,
+    });
 
     if (job.userId && payload.utilityType === "electricity" && payload.lastRecharge) {
         await recordElectricityRechargeForUser({
@@ -173,7 +178,6 @@ async function enqueueUtilityRefresh(job, { force = false, wait = false } = {}) 
 }
 
 module.exports = {
-    buildCacheKey,
     enqueueUtilityRefresh,
     getQueueStats,
 };

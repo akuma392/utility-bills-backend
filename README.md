@@ -96,6 +96,28 @@ In normal account reads, `status` is `cached` for valid database cache data. It 
 
 `POST /api/utilities/accounts/:accountId/refresh` and `POST /api/utilities/refresh-all` mark completed portal scrapes as `sbpdcl_portal` / `fresh` in their direct response.
 
+Each successful Playwright scrape also records the account's `availableBalance` in that account's `history`. History is grouped by India-local date (`DD/MM/YYYY`) and stores every scrape's amount and timestamp, retaining both scheduled daily readings. Readings older than 30 days are pruned on the next successful scrape. To make both daily cron calls scrape regardless of cache expiry, call `GET /api/utilities/accounts?force=true`; without `force=true`, fresh cache entries are not scraped.
+
+Example account history:
+
+```json
+[
+  {
+    "date": "31/12/2026",
+    "readings": [
+      {
+        "amount": 537.57,
+        "time": "2026-12-31T03:30:00.000Z"
+      },
+      {
+        "amount": 531.25,
+        "time": "2026-12-31T09:30:00.000Z"
+      }
+    ]
+  }
+]
+```
+
 ## CORS
 
 Configure allowed browser origins with `CORS_ORIGIN`. Separate multiple origins with commas:
@@ -478,6 +500,37 @@ Rate limit:
 - 15 requests
 - 5-minute window
 - Per IP address
+
+#### `GET /api/utilities/accounts/:accountId/details`
+
+Returns the account number, latest cached consumer name and available balance, and the account's stored 30-day balance history. This endpoint reads from MongoDB and does not trigger a Playwright scrape.
+
+Response `200`:
+
+```json
+{
+  "accountNumber": "2161004595",
+  "consumerName": "Customer Name",
+  "availableBalance": 537.57,
+  "history": [
+    {
+      "date": "31/12/2026",
+      "readings": [
+        {
+          "amount": 537.57,
+          "time": "2026-12-31T03:30:00.000Z"
+        }
+      ]
+    }
+  ]
+}
+```
+
+Responses:
+
+- `400`: Invalid account ID
+- `401`: Missing or invalid JWT
+- `404`: Account not found or inactive
 
 #### `DELETE /api/utilities/accounts/:accountId`
 

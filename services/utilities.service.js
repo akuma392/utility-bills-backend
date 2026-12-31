@@ -1,8 +1,9 @@
 const env = require("../config/env");
 const UtilityAccount = require("../models/UtilityAccount");
 const UtilitySnapshot = require("../models/UtilitySnapshot");
-const { buildCacheKey, enqueueUtilityRefresh } = require("./refreshQueue.service");
+const { enqueueUtilityRefresh } = require("./refreshQueue.service");
 const { recordElectricityRechargeForUser } = require("./monthlySpending.service");
+const { buildCacheKey, recordAccountBalanceHistory } = require("../utils/utility");
 const { toValidDateOrNull } = require("../utils/date");
 
 const TTL_MS = env.CACHE_TTL_HOURS * 60 * 60 * 1000;
@@ -107,6 +108,17 @@ async function addUserUtilityAccount({
         { upsert: true, new: true }
     );
 
+    if (!existingAccount && existingSnap?.fetchedAt) {
+        await recordAccountBalanceHistory({
+            accountId: account._id,
+            utilityType,
+            provider,
+            accountNumber: normalizedAccountNumber,
+            amount: existingSnap.availableBalance,
+            recordedAt: existingSnap.fetchedAt,
+        });
+    }
+
     const [view] = await getUserUtilityAccounts({
         userId,
         accountIds: [String(account._id)],
@@ -168,6 +180,7 @@ async function getUserUtilityAccounts({
             const refreshSucceeded = await enqueueUtilityRefresh(
                 {
                     userId,
+                    accountId: String(acc._id),
                     utilityType: acc.utilityType,
                     provider: acc.provider || "sbpdcl",
                     accountNumber: acc.accountNumber,
