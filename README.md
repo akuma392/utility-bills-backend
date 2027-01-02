@@ -86,17 +86,15 @@ Utility account responses include both ISO timestamps and India-readable timesta
 - `source`: `sbpdcl_portal`, `db_cache`, `db_stale_cache`, or `pending`
 - `sourceLabel`: Human-readable description of where the returned data came from
 
-Normal `GET /api/utilities/accounts` requests are cache-first. A snapshot is stale when `expiresAt` is missing or is at or before the current time. Stale snapshots trigger an automatic Playwright refresh but can remain available in the response as `db_stale_cache` while refreshing. Fresh normal reads return `db_cache`.
-
-When `expiresAt` has passed and `refresh=false` is not set, `GET /api/utilities/accounts` waits for a hard Playwright refresh before responding. If the refresh succeeds, the response contains fresh portal data with `status: "fresh"` and `source: "sbpdcl_portal"`. Use `refresh=false` to remain cache-only and avoid automatic Playwright refreshes.
+Normal `GET /api/utilities/accounts` requests read account and snapshot data from MongoDB and never trigger Playwright, regardless of snapshot age. Use the explicit refresh endpoints when portal data needs to be fetched.
 
 `POST /api/utilities/accounts` validates a new account through Playwright before creating it in MongoDB. If scraping fails or no account data is returned, the API responds with `400 Account number is invalid or could not be validated` and does not store the account or snapshot.
 
 In normal account reads, `status` is `cached` for valid database cache data. It becomes `fresh` only when the response comes directly from a successful Playwright/SBPDCL portal refresh.
 
-`POST /api/utilities/accounts/:accountId/refresh` and `POST /api/utilities/refresh-all` mark completed portal scrapes as `sbpdcl_portal` / `fresh` in their direct response.
+`POST /api/utilities/accounts/:accountId/refresh`, `POST /api/utilities/refresh-all`, and `GET /api/utilities/account/refreshData` trigger portal scrapes and update the MongoDB snapshot's `fetchedAt` and `expiresAt` values.
 
-Each successful Playwright scrape also records the account's `availableBalance` in that account's `history`. History is grouped by India-local date (`DD/MM/YYYY`) and stores every scrape's amount and timestamp, retaining both scheduled daily readings. Readings older than 30 days are pruned on the next successful scrape. To make both daily cron calls scrape regardless of cache expiry, call `GET /api/utilities/accounts?force=true`; without `force=true`, fresh cache entries are not scraped.
+Each successful Playwright scrape also records the account's `availableBalance` in that account's `history`. History is grouped by India-local date (`DD/MM/YYYY`) and stores every scrape's amount and timestamp, retaining both scheduled daily readings. Readings older than 30 days are pruned on the next successful scrape. Scheduled refreshes can call `GET /api/utilities/account/refreshData` to scrape every active account regardless of cache expiry.
 
 Example account history:
 
@@ -391,13 +389,11 @@ Query parameters:
 | ------------ | ------- | ------------------------------------------------- |
 | `type`       | string  | Filter by utility type                            |
 | `accountIds` | string  | Comma-separated account IDs                       |
-| `refresh`    | boolean | Set to `false` to disable automatic stale refresh |
-| `force`      | boolean | Set to `true` to force refresh                    |
 
 Example:
 
 ```http
-GET /api/utilities/accounts?type=electricity&refresh=true&force=false
+GET /api/utilities/accounts?type=electricity
 Authorization: Bearer <jwt>
 ```
 
@@ -467,6 +463,31 @@ Snapshot source values:
 - `db_cache`: Fresh cached snapshot
 - `db_stale_cache`: Stale cached snapshot
 - `pending`: No fetched snapshot is available
+
+#### `GET /api/utilities/account/refreshData`
+
+Refreshes every active account belonging to the authenticated user, waits for Playwright, and updates each snapshot's sync (`fetchedAt`) and expiration (`expiresAt`) timestamps in MongoDB. Returns a simple array with the account number, available/remaining balance, and India-readable sync time.
+
+Example:
+
+```http
+GET /api/utilities/account/refreshData
+Authorization: Bearer <jwt>
+```
+
+Response `200`:
+
+```json
+[
+  {
+    "accountNumber": "123456789",
+    "remainingAmount": 500,
+    "syncDateTimeReadable": "26/12/2026, 05:30:00 pm IST"
+  }
+]
+```
+
+An empty array is returned when the user has no active accounts. A failed refresh returns `502`.
 
 #### `POST /api/utilities/accounts/:accountId/refresh`
 

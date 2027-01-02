@@ -56,22 +56,17 @@ router.post("/accounts", async (req, res, next) => {
     }
 });
 
-// List accounts from DB cache; auto-triggers Playwright only if cache expired (or ?force=true)
+// List accounts from MongoDB without triggering a provider refresh.
 router.get("/accounts", async (req, res, next) => {
     try {
         const utilityType = parseUtilityType(req.query.type);
         const accountIds = parseAccountIds(req.query.accountIds);
 
-        const forceRefresh = req.query.force === "true";
-        // Cache-first on normal loads; expired cache is refreshed automatically.
-        const triggerRefresh = req.query.refresh !== "false" || forceRefresh;
-
         const accounts = await getUserUtilityAccounts({
             userId: req.userId,
             utilityType,
             accountIds: accountIds.length ? accountIds : undefined,
-            triggerRefresh,
-            forceRefresh,
+            triggerRefresh: false,
         });
 
         return res.json({
@@ -181,6 +176,53 @@ router.post("/accounts/:accountId/refresh", refreshLimiter, async (req, res, nex
             job: jobResult,
             queue: getQueueStats(),
         });
+    } catch (err) {
+        return next(err);
+    }
+});
+
+// Refresh all active accounts for the authenticated user and return their latest saved data.
+router.get("/account/refreshData", refreshLimiter, async (req, res, next) => {
+    try {
+        const accounts = await UtilityAccount.find({
+            userId: req.userId,
+            isActive: true,
+        }).sort({ createdAt: 1 }).lean();
+
+        const refreshResults = await Promise.all(
+            accounts.map((account) =>
+                enqueueUtilityRefresh(
+                    {
+                        userId: req.userId,
+                        accountId: String(account._id),
+                        utilityType: account.utilityType,
+                        provider: account.provider || "sbpdcl",
+                        accountNumber: account.accountNumber,
+                    },
+                    { force: true, wait: true }
+                )
+            )
+        );
+
+        if (refreshResults.some((result) => result === false)) {
+            const err = new Error("Failed to refresh one or more utility accounts");
+            err.status = 502;
+            throw err;
+        }
+
+        const refreshedAccounts = await getUserUtilityAccounts({
+            userId: req.userId,
+            triggerRefresh: false,
+            liveDataSource: true,
+        });
+
+        return res.json(
+            refreshedAccounts.map((account) => ({
+                accountNumber: account.accountNumber,
+                remainingAmount: account.data?.availableBalance ?? null,
+                syncDateTimeReadable: account.fetchedAtReadable,
+            }))
+        );
     } catch (err) {
         return next(err);
     }
