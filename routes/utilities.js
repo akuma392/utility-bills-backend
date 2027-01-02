@@ -19,9 +19,12 @@ const {
     getQueueStats,
 } = require("../services/refreshQueue.service");
 const { getUserMonthlySpending } = require("../services/monthlySpending.service");
+const { toValidDateOrNull } = require("../utils/date");
 
 const router = express.Router();
 router.use(requireAuth);
+
+const AUTO_REFRESH_AFTER_MS = 8 * 60 * 60 * 1000;
 
 const refreshLimiter = rateLimit({
     windowMs: 5 * 60 * 1000,
@@ -29,6 +32,35 @@ const refreshLimiter = rateLimit({
     standardHeaders: true,
     legacyHeaders: false,
 });
+
+function hasSyncOlderThan(accounts, now = Date.now()) {
+    return accounts.some((account) => {
+        const fetchedAt = toValidDateOrNull(account.fetchedAt);
+        return !fetchedAt || now - fetchedAt.getTime() > AUTO_REFRESH_AFTER_MS;
+    });
+}
+
+async function refreshAllActiveAccounts(userId) {
+    const accounts = await UtilityAccount.find({
+        userId,
+        isActive: true,
+    }).sort({ createdAt: 1 }).lean();
+
+    return Promise.all(
+        accounts.map((account) =>
+            enqueueUtilityRefresh(
+                {
+                    userId,
+                    accountId: String(account._id),
+                    utilityType: account.utilityType,
+                    provider: account.provider || "sbpdcl",
+                    accountNumber: account.accountNumber,
+                },
+                { force: true, wait: true }
+            )
+        )
+    );
+}
 
 // Add a CA/customer number (uses DB cache if < 6h, otherwise runs/queues Playwright)
 router.post("/accounts", async (req, res, next) => {
@@ -56,18 +88,30 @@ router.post("/accounts", async (req, res, next) => {
     }
 });
 
-// List accounts from MongoDB without triggering a provider refresh.
+// List accounts from MongoDB, refreshing all accounts if any sync is over 8 hours old.
 router.get("/accounts", async (req, res, next) => {
     try {
         const utilityType = parseUtilityType(req.query.type);
         const accountIds = parseAccountIds(req.query.accountIds);
 
-        const accounts = await getUserUtilityAccounts({
+        const filters = {
             userId: req.userId,
             utilityType,
             accountIds: accountIds.length ? accountIds : undefined,
+        };
+        let accounts = await getUserUtilityAccounts({
+            ...filters,
             triggerRefresh: false,
         });
+
+        if (hasSyncOlderThan(accounts)) {
+            await refreshAllActiveAccounts(req.userId);
+            accounts = await getUserUtilityAccounts({
+                ...filters,
+                triggerRefresh: false,
+                liveDataSource: true,
+            });
+        }
 
         return res.json({
             supportedTypes: ["electricity"],
@@ -184,25 +228,7 @@ router.post("/accounts/:accountId/refresh", refreshLimiter, async (req, res, nex
 // Refresh all active accounts for the authenticated user and return their latest saved data.
 router.get("/account/refreshData", refreshLimiter, async (req, res, next) => {
     try {
-        const accounts = await UtilityAccount.find({
-            userId: req.userId,
-            isActive: true,
-        }).sort({ createdAt: 1 }).lean();
-
-        const refreshResults = await Promise.all(
-            accounts.map((account) =>
-                enqueueUtilityRefresh(
-                    {
-                        userId: req.userId,
-                        accountId: String(account._id),
-                        utilityType: account.utilityType,
-                        provider: account.provider || "sbpdcl",
-                        accountNumber: account.accountNumber,
-                    },
-                    { force: true, wait: true }
-                )
-            )
-        );
+        const refreshResults = await refreshAllActiveAccounts(req.userId);
 
         if (refreshResults.some((result) => result === false)) {
             const err = new Error("Failed to refresh one or more utility accounts");

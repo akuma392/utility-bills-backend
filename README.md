@@ -86,7 +86,7 @@ Utility account responses include both ISO timestamps and India-readable timesta
 - `source`: `sbpdcl_portal`, `db_cache`, `db_stale_cache`, or `pending`
 - `sourceLabel`: Human-readable description of where the returned data came from
 
-Normal `GET /api/utilities/accounts` requests read account and snapshot data from MongoDB and never trigger Playwright, regardless of snapshot age. Use the explicit refresh endpoints when portal data needs to be fetched.
+`GET /api/utilities/accounts` normally reads account and snapshot data from MongoDB. If any account in the requested result has no sync timestamp or was last synced more than 8 hours ago, it refreshes all of the user's active accounts through Playwright, saves the snapshots to MongoDB, and returns the same response shape.
 
 `POST /api/utilities/accounts` validates a new account through Playwright before creating it in MongoDB. If scraping fails or no account data is returned, the API responds with `400 Account number is invalid or could not be validated` and does not store the account or snapshot.
 
@@ -94,7 +94,7 @@ In normal account reads, `status` is `cached` for valid database cache data. It 
 
 `POST /api/utilities/accounts/:accountId/refresh`, `POST /api/utilities/refresh-all`, and `GET /api/utilities/account/refreshData` trigger portal scrapes and update the MongoDB snapshot's `fetchedAt` and `expiresAt` values.
 
-Each successful Playwright scrape also records the account's `availableBalance` in that account's `history`. History is grouped by India-local date (`DD/MM/YYYY`) and stores every scrape's amount and timestamp, retaining both scheduled daily readings. Readings older than 30 days are pruned on the next successful scrape. Scheduled refreshes can call `GET /api/utilities/account/refreshData` to scrape every active account regardless of cache expiry.
+Each successful Playwright scrape also records the account's `availableBalance` in that account's `history`. History is grouped by India-local date (`DD/MM/YYYY`) and stores only the latest amount and timestamp for each date. Readings older than 30 days are pruned on the next successful scrape. Scheduled refreshes can call `GET /api/utilities/account/refreshData` to scrape every active account regardless of cache expiry.
 
 Example account history:
 
@@ -103,10 +103,6 @@ Example account history:
   {
     "date": "31/12/2026",
     "readings": [
-      {
-        "amount": 537.57,
-        "time": "2026-12-31T03:30:00.000Z"
-      },
       {
         "amount": 531.25,
         "time": "2026-12-31T09:30:00.000Z"
@@ -382,6 +378,7 @@ Response `201`:
 #### `GET /api/utilities/accounts`
 
 Lists active utility accounts and MongoDB snapshot data.
+If any account in the result has not been synced for more than 8 hours (or has no sync timestamp), this endpoint waits for a Playwright refresh of all active accounts before returning.
 
 Query parameters:
 

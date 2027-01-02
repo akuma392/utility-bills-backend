@@ -70,13 +70,21 @@ async function recordAccountBalanceHistory({
 
     for (const account of accounts) {
         const history = (account.history || [])
-            .map((day) => ({
-                date: day.date,
-                readings: (day.readings || []).filter((reading) => {
-                    const time = toValidDateOrNull(reading.time);
-                    return time && time.getTime() >= cutoff;
-                }),
-            }))
+            .map((day) => {
+                const latestReading = (day.readings || [])
+                    .map((reading) => ({
+                        reading,
+                        time: toValidDateOrNull(reading.time),
+                    }))
+                    .filter(({ time }) => time && time.getTime() >= cutoff)
+                    .sort((left, right) => left.time.getTime() - right.time.getTime())
+                    .pop();
+
+                return {
+                    date: day.date,
+                    readings: latestReading ? [latestReading.reading] : [],
+                };
+            })
             .filter((day) => day.readings.length > 0);
 
         let day = history.find((entry) => entry.date === dateKey);
@@ -85,7 +93,10 @@ async function recordAccountBalanceHistory({
             history.push(day);
         }
 
-        day.readings.push({ amount: numericAmount, time: timestamp });
+        const latestExistingTime = toValidDateOrNull(day.readings[0]?.time);
+        if (!latestExistingTime || timestamp.getTime() >= latestExistingTime.getTime()) {
+            day.readings = [{ amount: numericAmount, time: timestamp }];
+        }
         history.sort((left, right) => {
             const [leftDay, leftMonth, leftYear] = left.date.split("/").map(Number);
             const [rightDay, rightMonth, rightYear] = right.date.split("/").map(Number);
